@@ -1,0 +1,2 @@
+# los .bat y .ps1 se guardan byte a byte (CRLF y BOM)
+* -text

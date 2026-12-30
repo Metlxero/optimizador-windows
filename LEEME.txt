@@ -1,0 +1,56 @@
+﻿OPTIMIZADOR PARA WINDOWS 10 Y 11
+
+ANTES DE EMPEZAR
+Copia la carpeta entera al PC (por ejemplo al Escritorio). Si la descargaste en un
+.zip, extráelo primero.
+
+1. PROBAR (una vez, antes de usar el programa)
+   Doble clic en Pruebas.bat. Sigue las instrucciones. Al final crea pruebas.txt.
+   Se ejecuta sin administrador, así que el diagnóstico o la opción del disco
+   pueden fallar solo por eso. En ese caso, repítelas con clic derecho >
+   "Ejecutar como administrador".
+   Si algo sigue saliendo como FALLA, no uses el programa y envía pruebas.txt.
+
+2. USAR
+   Doble clic en Abrir_Optimizador.bat y acepta el permiso de administrador.
+   Arranca en SIMULACIÓN: muestra qué haría y no cambia nada.
+   Orden recomendado:
+     1  Diagnóstico
+     S  Pasar a modo real
+     12 Respaldar tus archivos en un disco externo
+     2  Crear punto de restauración
+     3 a 8  Lo que quieras; pregunta antes de cada cambio
+     Reinicia, espera 5 minutos y usa 11 para comparar
+
+PUNTO DE RESTAURACIÓN Y RESPALDO NO SON LO MISMO
+   - El punto de restauración (2) guarda el estado de Windows, NO tus archivos,
+     y se pierde al reinstalar.
+   - El respaldo (12) copia Escritorio, Documentos, Descargas, Imágenes, Videos,
+     Música y las carpetas que añadas. No copia programas, contraseñas ni
+     favoritos del navegador. Para recuperar, copia los archivos de vuelta.
+   - Si vas a instalar Windows de nuevo, haz el respaldo ANTES, en el Windows
+     actual (hace falta Windows 10 u 11), y abre algunos archivos de la copia
+     para confirmar que se ven. Con Windows 7 el programa no funciona: copia
+     las carpetas a mano.
+
+QUÉ NO SE PUEDE DESHACER CON LA OPCIÓN 10
+   - Temporales borrados.
+   - Apps quitadas (se reinstalan desde Microsoft Store).
+   - Programas cerrados (se vuelven a abrir a mano).
+   - TRIM, desfragmentación y reparaciones de DISM/SFC.
+   - La protección del sistema activada al crear el punto de restauración.
+
+QUÉ HAY QUE PROBAR A MANO, COMO ADMINISTRADOR
+   Opción 2: debe decir "creado y comprobado". Confírmalo pulsando Windows+R,
+             escribiendo rstrui y viendo que aparece "Antes de OptimizadorW11".
+   Opción 3: desactiva un solo programa, míralo en el Administrador de tareas
+             (pestaña de inicio), y usa 10 para volver a activarlo.
+   Opción 6 y 7: aplícalas, cierra sesión, mira el resultado y usa 10.
+   Opción 8: debe decir SSD y ejecutar TRIM sin errores.
+   Opción 9: DISM y SFC deben terminar sin mensaje de ERROR.
+
+DÓNDE QUEDAN LOS DATOS
+   %LOCALAPPDATA%\OptimizadorW11
+     registro.log   todo lo hecho, simulado o fallado
+     respaldo.json  valores originales (no lo borres)
+     antes.json     medición previa al primer cambio
