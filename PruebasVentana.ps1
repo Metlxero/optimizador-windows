@@ -34,6 +34,14 @@ try {
     Comprobar 'Hay 14 acciones, todas con su función' (@($Acciones.Values | ForEach-Object { $_ }).Count -eq 14)
     Comprobar 'Las preguntas se leen bien como casillas' ((Texto-Casilla '¿Quitar Mapas?') -ceq 'Quitar Mapas' -and (Texto-Casilla "¿Que 'X' deje de arrancar con Windows?") -ceq "Que 'X' deje de arrancar con Windows" -and (Texto-Casilla '¿Grabar? (di n si juegas)') -ceq 'Grabar (no lo marques si juegas)')
 
+    # "$texto?" busca una variable llamada "texto?" y deja la pregunta vacía: hay que escribir "${texto}?".
+    $vacias = @(foreach ($f in Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.ps1') {
+        $t = $null; $e = $null
+        $arbol = [Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$t, [ref]$e)
+        $arbol.FindAll({ param($n) $n -is [Management.Automation.Language.VariableExpressionAst] -and $n.VariablePath.UserPath -match '.\?$' }, $true) | ForEach-Object { "$($f.Name):$($_.Extent.StartLineNumber)" }
+    })
+    Comprobar 'Ninguna pregunta sale con el nombre vacío' ($vacias.Count -eq 0) ($vacias -join ', ')
+
     New-VentanaOptimizador
     $UI.Form.TopMost = $true; $UI.Form.Show(); [Windows.Forms.Application]::DoEvents(); $UI.Reloj.Stop()
     Comprobar 'Arranca en simulación' ($UI.Simular -eq $true)
@@ -68,6 +76,11 @@ function Prueba-Lista {
         if (Quiere "¿Cambiar $n (12 MB, prueba)?") { [void](Aplicar "Cambiar $n" { Set-Content -LiteralPath (Join-Path $ZonaPrueba "$n.txt") -Value 'x' }) }
     }
 }
+function Prueba-Iguales {
+    foreach ($n in 'Primero', 'Segundo') {
+        if (Quiere '¿Cambiar el repetido?') { [void](Aplicar "Cambiar $n" { Set-Content -LiteralPath (Join-Path $ZonaPrueba "$n.txt") -Value 'x' }) }
+    }
+}
 function Prueba-Pregunta {
     if (Confirmar '¿Seguir?') { Write-Host "Ruta=$(Read-Host 'Carpeta (Enter para seguir)')" -ForegroundColor Green } else { Write-Host 'Dijo que no' }
 }
@@ -95,6 +108,10 @@ function Prueba-Traduce { Write-Host 'Usa la opción 10 para volver.' }
     Comprobar 'Aplica solo lo marcado' ((& $creados) -eq 'Dos' -and $UI.Situacion -eq 'Terminado') (& $creados)
     Empezar-Accion (& $accion 'Prueba-Lista' $true); [void](Esperar-Ventana); Cancelar-Pregunta
     Comprobar 'Cancelar la lista no cambia nada' ((& $creados) -eq 'Dos' -and -not $UI.Trabajo -and $UI.BotonModo.Enabled)
+
+    Empezar-Accion (& $accion 'Prueba-Iguales' $true); [void](Esperar-Ventana)
+    $UI.Lista.SetItemChecked(1, $true); Contestar $true; [void](Esperar-Ventana)
+    Comprobar 'Con dos opciones iguales cambia solo la marcada' ((& $creados) -eq 'Dos,Segundo') (& $creados)
 
     Empezar-Accion (& $accion 'Prueba-Pregunta' $false); [void](Esperar-Ventana)
     $esSi = $UI.PTipo; Contestar $true; [void](Esperar-Ventana)

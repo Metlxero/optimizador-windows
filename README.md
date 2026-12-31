@@ -4,7 +4,7 @@ Programa en PowerShell 5.1, con ventana y menú de texto en español. No instala
 
 > **Aviso:** las pruebas automáticas del optimizador pasaron en un equipo con Windows 10. Los cambios
 > en modo real, Windows 11 y **Pulso de Disco** todavía no se han probado en un Windows real.
-> La **ventana del optimizador** (`VentanaOptimizador.ps1`) es nueva y **no se ha ejecutado nunca**.
+> La **ventana del optimizador** (`VentanaOptimizador.ps1`) es nueva: se probó con un Windows simulado, **no en uno real**.
 > Si falla, usa `Menu_Texto.bat`.
 > Ejecuta primero `Pruebas.bat`.
 

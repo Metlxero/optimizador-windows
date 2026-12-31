@@ -292,7 +292,7 @@ function Administrar-ProgramasInicio {
     if ($candidatos.Count -eq 0) { Write-Host 'No hay ninguno que se pueda desactivar.'; return }
     Write-Host "`nDesactivar no desinstala nada, y la opción 10 lo vuelve a activar."
     foreach ($e in $candidatos) {
-        if (Quiere "¿Que '$($e.Nombre)' deje de arrancar con Windows?") { Desactivar-Inicio $e }
+        if (Quiere "¿Que '$($e.Nombre)' ($($e.Origen)) deje de arrancar con Windows?") { Desactivar-Inicio $e }
     }
 }
 
@@ -344,7 +344,7 @@ function Cerrar-SegundoPlano {
         if ($g.Ventana) { $tipo = 'con ventana abierta' }
         $texto = "$($g.Nombre) ($($g.RamMB) MB, $tipo)"
         if ($Simular) { Simulado "Preguntaría si cerrar $texto"; continue }
-        if (Confirmar "¿Cerrar $texto?") {
+        if (Confirmar "¿Cerrar ${texto}?") {
             Guardar-Antes
             Cerrar-Programa $g
         }
@@ -772,7 +772,7 @@ function Respaldar-Archivos {
         Write-Host "AVISO: el disco es FAT32 y $grandes archivos de 4 GB o más NO se podrán copiar." -ForegroundColor Yellow
     }
     $destino = Join-Path $base ("Respaldo_{0:yyyy-MM-dd_HHmmss}" -f (Get-Date))
-    if (-not (Confirmar "¿Copiar $resumen a $destino?")) { return }
+    if (-not (Confirmar "¿Copiar $resumen a ${destino}?")) { return }
 
     try { New-Item -ItemType Directory -Path $destino -Force | Out-Null }
     catch { Fallo "No se pudo crear la carpeta de destino: $($_.Exception.Message)"; return }

@@ -45,6 +45,7 @@ $Obrero = {
     param($ObRaiz, $ObPuente, $ObTarea, $ObSimular, $ObModo, $ObMarcadas)
     . (Join-Path $ObRaiz 'OptimizadorW11.ps1') -SoloFunciones
     $Simular = $ObSimular
+    $ObVistas = @{}
     foreach ($ObClave in $ObPuente.Variables.Keys) { Set-Variable -Name $ObClave -Value $ObPuente.Variables[$ObClave] }
 
     function Enviar($Texto, $Color) {
@@ -81,6 +82,9 @@ $Obrero = {
     function Confirmar($Pregunta) {
         # La memoria de un programa cambia de un momento a otro: no cuenta para reconocer la pregunta.
         $clave = "$Pregunta" -replace '\s*\(\d+ MB, [^)]*\)', ''
+        # Dos preguntas iguales son dos casillas distintas: cada una lleva su número.
+        $ObVistas[$clave] = 1 + [int]$ObVistas[$clave]
+        if ($ObVistas[$clave] -gt 1) { $clave = "$clave #$($ObVistas[$clave])" }
         if ($ObModo -eq 'listar') { [void]$ObPuente.Preguntas.Add([pscustomobject]@{ Clave = $clave; Texto = "$Pregunta" }); return $false }
         if ($ObMarcadas.ContainsKey($clave)) { return [bool]$ObMarcadas[$clave] }
         return ((Esperar-Respuesta 'sino' $Pregunta) -eq $true)
@@ -210,7 +214,7 @@ function New-Medidores {
             Dibujar-Texto $g $valor $fuente $UI.Tema.Texto 14 26 ($w - 20) 36 'Left, VerticalCenter, EndEllipsis'
             Dibujar-Texto $g $nota $UI.Tema.Pequena $UI.Tema.Suave 16 62 ($w - 24) 18
             if ($null -ne $barra) {
-                $barra = [Math]::Min(1, [Math]::Max(0, $barra)); $color = $UI.Tema.Acento
+                $barra = [Math]::Min([double]1, [Math]::Max([double]0, [double]$barra)); $color = $UI.Tema.Acento
                 if ($barra -ge 0.9) { $color = $UI.Tema.Estados['Precaución'] }
                 Dibujar-Caja $g 18 83 ($w - 36) 5 2 $UI.Tema.Pista $null
                 Dibujar-Caja $g 18 83 (($w - 36) * $barra) 5 2 $color $null
@@ -527,7 +531,10 @@ function New-VentanaOptimizador {
     $UI.Estado.Text = '  No toca Defender, el firewall, Windows Update ni los controladores.'
 
     $UI.Actividad = New-Actividad
-    $centro.Controls.Add($UI.Actividad)          # el que rellena va primero
+    $hueco = New-Object Windows.Forms.Panel      # mismo margen que las tarjetas de arriba
+    $hueco.Dock = 'Fill'; $hueco.BackColor = $tema.Fondo; $hueco.Padding = New-Object Windows.Forms.Padding -ArgumentList 6, 6, 6, 4
+    $hueco.Controls.Add($UI.Actividad)
+    $centro.Controls.Add($hueco)                 # el que rellena va primero
     foreach ($n in $Acciones.Keys) { $UI.Paginas[$n] = New-PaginaAcciones $n; $centro.Controls.Add($UI.Paginas[$n]) }
     $centro.Controls.Add($arriba); $centro.Controls.Add($UI.Estado)
     $f.Controls.Add($centro); $f.Controls.Add($lado)
