@@ -1,9 +1,11 @@
 # Optimizador para Windows 10 y 11
 
-Programa en PowerShell 5.1, con menú en español. No instala nada.
+Programa en PowerShell 5.1, con ventana y menú de texto en español. No instala nada.
 
 > **Aviso:** las pruebas automáticas del optimizador pasaron en un equipo con Windows 10. Los cambios
-> en modo real, Windows 11 y la ventana **Pulso de Disco** todavía no se han probado en un Windows real.
+> en modo real, Windows 11 y **Pulso de Disco** todavía no se han probado en un Windows real.
+> La **ventana del optimizador** (`VentanaOptimizador.ps1`) es nueva y **no se ha ejecutado nunca**.
+> Si falla, usa `Menu_Texto.bat`.
 > Ejecuta primero `Pruebas.bat`.
 
 ## Descargar y usar

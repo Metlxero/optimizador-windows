@@ -12,6 +12,7 @@ $PulsoHistorial = Join-Path $PulsoCarpeta 'pulso_historial.jsonl'
 $PulsoAjustes   = Join-Path $PulsoCarpeta 'pulso_ajustes.json'
 $PulsoRegistro  = Join-Path $PulsoCarpeta 'registro.log'
 $PulsoPatron    = '^PulsoDisco_prueba_[0-9a-f]{32}\.tmp$'
+$PulsoTitulo    = 'Pulso de Disco'
 $ND = 'no disponible'
 
 # --------------------------------------------------- Código nativo (C# de .NET)
@@ -564,7 +565,7 @@ function Get-AjustesPulso {
 
 function New-Alerta($Nivel, $Titulo, $Explica) { [pscustomobject]@{ Nivel = $Nivel; Titulo = $Titulo; Explica = $Explica } }
 
-$PulsoCopia = 'Copia ya tus archivos importantes a otro disco (opción 12 del optimizador).'
+$PulsoCopia = 'Copia ya tus archivos importantes a otro disco ("Respaldar archivos" en el optimizador).'
 
 function Get-EstadoDisco($L, $A) {
     $al = New-Object System.Collections.Generic.List[object]
@@ -975,7 +976,7 @@ function Avisar-Error($Registro, $Que) {
 }
 
 function Preguntar($Texto, $Botones = 'OK', $Icono = 'Information') {
-    return "$([Windows.Forms.MessageBox]::Show($UI.Form, $Texto, 'Pulso de Disco', [Windows.Forms.MessageBoxButtons]$Botones, [Windows.Forms.MessageBoxIcon]$Icono, [Windows.Forms.MessageBoxDefaultButton]::Button2))"
+    return "$([Windows.Forms.MessageBox]::Show($UI.Form, $Texto, $PulsoTitulo, [Windows.Forms.MessageBoxButtons]$Botones, [Windows.Forms.MessageBoxIcon]$Icono, [Windows.Forms.MessageBoxDefaultButton]::Button2))"
 }
 
 function Suavizar($Control) {
@@ -1395,7 +1396,7 @@ function Mostrar-Unidades {
 
 function Pulsar-Velocidad {
     if ($UI.Motor) { $UI.Motor.Cancelar(); $UI.VBoton.Enabled = $false; Poner-Avance 'Cancelando y borrando el archivo temporal…' $UI.VProgreso; return }
-    if ($SinVelocidad) { [void](Preguntar 'En modo simulación no se hace la prueba, porque escribe un archivo temporal. Pasa a modo real con S en el menú del optimizador y vuelve a abrir esta ventana.'); return }
+    if ($SinVelocidad) { [void](Preguntar 'En modo simulación no se hace la prueba, porque escribe un archivo temporal. Pasa a modo real en el optimizador y vuelve a abrir esta ventana.'); return }
     if ($UI.Lectura) { [void](Preguntar 'Espera a que termine la lectura de los discos.'); return }
     if ($UI.VUnidad.SelectedIndex -lt 0) { throw 'No hay ninguna unidad disponible.' }
     $u = $UI.Unidades[$UI.VUnidad.SelectedIndex]
@@ -1691,6 +1692,42 @@ function Latido {
     finally { $UI.EnLatido = $false }
 }
 
+function New-Lateral($Marca, $Paginas, $BotonInferior) {
+    # Barra lateral con la marca, las páginas y un botón abajo.
+    $tema = $UI.Tema
+    $lado = New-Object Windows.Forms.Panel
+    $lado.Dock = 'Left'; $lado.Width = 200; $lado.BackColor = $tema.Lateral
+    $cabeza = New-Object Windows.Forms.Panel
+    $cabeza.Dock = 'Top'; $cabeza.Height = 104; $cabeza.BackColor = $tema.Lateral; $cabeza.Tag = $Marca
+    Suavizar $cabeza
+    $cabeza.Add_Paint({
+        try {
+            $g = $_.Graphics; $g.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::AntiAlias
+            Dibujar-Texto $g $this.Tag $UI.Tema.Marca ([Drawing.Color]::White) 17 18 176 30
+            $l = New-Lapiz $UI.Tema.AcentoClaro 2.5
+            $g.DrawLines($l, (New-Puntos @(21, 70, 62, 70, 70, 58, 82, 84, 93, 52, 102, 70, 178, 70)))
+            $l.Dispose()
+        } catch { Avisar-Error $_ 'Al dibujar la marca' }
+    })
+    $menu = New-Object Windows.Forms.FlowLayoutPanel
+    $menu.Dock = 'Fill'; $menu.FlowDirection = 'TopDown'; $menu.WrapContents = $false; $menu.BackColor = $tema.Lateral
+    $menu.Padding = New-Object Windows.Forms.Padding -ArgumentList 8, 4, 8, 0
+    foreach ($n in $Paginas) {
+        $b = New-Object Windows.Forms.Button
+        $b.Text = $n; $b.Tag = $n; $b.TextAlign = 'MiddleLeft'; $b.FlatStyle = 'Flat'; $b.FlatAppearance.BorderSize = 0
+        $b.FlatAppearance.MouseOverBackColor = $tema.LateralActivo; $b.Cursor = [Windows.Forms.Cursors]::Hand
+        $b.Size = New-Object Drawing.Size -ArgumentList 184, 42; $b.Margin = New-Object Windows.Forms.Padding -ArgumentList 0, 0, 0, 4
+        $b.Padding = New-Object Windows.Forms.Padding -ArgumentList 10, 0, 0, 0
+        $b.Add_Click({ try { Ir-A $this.Tag } catch { Avisar-Error $_ 'Al cambiar de página' } })
+        $UI.Menu[$n] = $b
+        $menu.Controls.Add($b)
+    }
+    $BotonInferior.Dock = 'Bottom'; $BotonInferior.Height = 46; $BotonInferior.BackColor = $tema.LateralActivo
+    $BotonInferior.ForeColor = [Drawing.Color]::White; $BotonInferior.FlatAppearance.BorderSize = 0
+    $lado.Controls.Add($menu); $lado.Controls.Add($cabeza); $lado.Controls.Add($BotonInferior)   # el último se acopla primero
+    return $lado
+}
+
 function New-Ventana {
     Cargar-Ventanas
     $script:UI = @{
@@ -1707,38 +1744,9 @@ function New-Ventana {
     $centro = New-Object Windows.Forms.Panel
     $centro.Dock = 'Fill'; $centro.Padding = New-Object Windows.Forms.Padding -ArgumentList 12, 0, 12, 0
 
-    # Barra lateral
-    $lado = New-Object Windows.Forms.Panel
-    $lado.Dock = 'Left'; $lado.Width = 200; $lado.BackColor = $tema.Lateral
-    $marca = New-Object Windows.Forms.Panel
-    $marca.Dock = 'Top'; $marca.Height = 104; $marca.BackColor = $tema.Lateral
-    Suavizar $marca
-    $marca.Add_Paint({
-        try {
-            $g = $_.Graphics; $g.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::AntiAlias
-            Dibujar-Texto $g 'Pulso de Disco' $UI.Tema.Marca ([Drawing.Color]::White) 17 18 176 30
-            $l = New-Lapiz $UI.Tema.AcentoClaro 2.5
-            $g.DrawLines($l, (New-Puntos @(21, 70, 62, 70, 70, 58, 82, 84, 93, 52, 102, 70, 178, 70)))
-            $l.Dispose()
-        } catch { Avisar-Error $_ 'Al dibujar la marca' }
-    })
-    $menu = New-Object Windows.Forms.FlowLayoutPanel
-    $menu.Dock = 'Fill'; $menu.FlowDirection = 'TopDown'; $menu.WrapContents = $false; $menu.BackColor = $tema.Lateral
-    $menu.Padding = New-Object Windows.Forms.Padding -ArgumentList 8, 4, 8, 0
-    foreach ($n in 'Salud', 'S.M.A.R.T.', 'Velocidad', 'Historial') {
-        $b = New-Object Windows.Forms.Button
-        $b.Text = $n; $b.Tag = $n; $b.TextAlign = 'MiddleLeft'; $b.FlatStyle = 'Flat'; $b.FlatAppearance.BorderSize = 0
-        $b.FlatAppearance.MouseOverBackColor = $tema.LateralActivo; $b.Cursor = [Windows.Forms.Cursors]::Hand
-        $b.Size = New-Object Drawing.Size -ArgumentList 184, 42; $b.Margin = New-Object Windows.Forms.Padding -ArgumentList 0, 0, 0, 4
-        $b.Padding = New-Object Windows.Forms.Padding -ArgumentList 10, 0, 0, 0
-        $b.Add_Click({ try { Ir-A $this.Tag } catch { Avisar-Error $_ 'Al cambiar de página' } })
-        $UI.Menu[$n] = $b
-        $menu.Controls.Add($b)
-    }
     $informe = New-Boton 'Guardar informe' $false
-    $informe.Dock = 'Bottom'; $informe.Height = 46; $informe.BackColor = $tema.LateralActivo; $informe.ForeColor = [Drawing.Color]::White; $informe.FlatAppearance.BorderSize = 0
     $informe.Add_Click({ try { Guardar-Informe } catch { Avisar-Error $_ 'Al guardar el informe'; [void](Preguntar "No se guardó el informe.`n`n$($UI.UltimoError)" 'OK' 'Error') } })
-    $lado.Controls.Add($menu); $lado.Controls.Add($marca); $lado.Controls.Add($informe)   # el último se acopla primero
+    $lado = New-Lateral 'Pulso de Disco' @('Salud', 'S.M.A.R.T.', 'Velocidad', 'Historial') $informe
 
     # Cabecera: disco elegido y actualizar
     $arriba = New-Rejilla @('100%') @('100%', 130)

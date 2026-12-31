@@ -6,8 +6,8 @@ Copia la carpeta entera al PC (por ejemplo al Escritorio). Si la descargaste en 
 
 1. PROBAR (una vez, antes de usar el programa)
    Doble clic en Pruebas.bat. Sigue las instrucciones. Al final crea pruebas.txt.
-   Tarda un par de minutos. La ventana de Pulso de Disco se abre sola unos segundos:
-   no la toques. Sus imágenes quedan en la carpeta capturas_pulso.
+   Tarda varios minutos. Se abren solas dos ventanas, Pulso de Disco y el
+   optimizador: no las toques. Sus imágenes quedan en la carpeta capturas_pulso.
    Se ejecuta sin administrador, así que el diagnóstico o la opción del disco
    pueden fallar solo por eso. En ese caso, repítelas con clic derecho >
    "Ejecutar como administrador".
@@ -16,6 +16,10 @@ Copia la carpeta entera al PC (por ejemplo al Escritorio). Si la descargaste en 
 2. USAR
    Doble clic en Abrir_Optimizador.bat y acepta el permiso de administrador.
    Arranca en SIMULACIÓN: muestra qué haría y no cambia nada.
+   Se abre una ventana con cuatro páginas: Estado, Preparar, Optimizar y Reparar.
+   En modo real marcas casillas y pulsas "Aplicar lo marcado"; lo demás no cambia.
+   Si la ventana fallara, usa Menu_Texto.bat: hace lo mismo con un menú de texto.
+   Los números de esta guía son los de ese menú.
    Orden recomendado:
      1  Diagnóstico
      13 Pulso de Disco, para ver si el disco está sano
