@@ -60,6 +60,7 @@ namespace Optimizador
             aviso("Creando los accesos directos…", 65);
             n.CrearAccesos(escritorio);
             n.Registrar(Version);
+            Nucleo.RefrescarIconos();
             aviso("Revisando que todo funcione en este equipo…", 75);
             string m = n.Revisar();
             if (m != null) throw new InvalidOperationException("Los archivos se copiaron, pero la revisión encontró un problema. No uses el programa todavía.\n\n" + m);

@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32;
 
@@ -120,6 +121,9 @@ namespace Optimizador
                 if (!File.Exists(a[i])) throw new IOException("No se pudo crear el acceso directo.");
             }
         }
+        // Pide a Windows que vuelva a leer los iconos: si no, al actualizar puede seguir mostrando el anterior.
+        [DllImport("shell32.dll")] static extern void SHChangeNotify(int suceso, uint marcas, IntPtr a, IntPtr b);
+        public static void RefrescarIconos() { SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero); }
         static void Poner(object o, string n, string v) { o.GetType().InvokeMember(n, BindingFlags.SetProperty, null, o, new object[] { v }); }
 
         public void Registrar(string version)
