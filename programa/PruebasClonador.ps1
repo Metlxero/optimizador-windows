@@ -88,8 +88,11 @@ try {
     if ((Get-Virtual $rutas.Origen).Number -eq $o) {
         $f1 = Get-FichaDisco $o; $w1 = @($f1.Particiones | Where-Object { $_.Letra -eq $lo })[0]; $fin = [int64][Math]::Floor($f1.Tamano / 1MB) * 1MB - 1MB
         $foto = { @((Get-FichaDisco $o).Particiones | ForEach-Object { "$($_.Inicio)/$($_.Tamano)" }) -join ',' }; $f0 = & $foto
-        $t = ''; try { [void](Invoke-ReducirYCrear $f1 $w1.Inicio 80MB ($w1.Inicio + 80MB) ($fin - $w1.Inicio - 80MB) 'Datos') } catch { $t = $_.Exception.Message }
-        Comprobar 'Reducir demasiado: se niega y no cambia nada' ($t -match 'No se hizo nada' -and (& $foto) -eq $f0) $t
+        # Se pide dejarla 8 MB por debajo del mínimo que admite Windows: debe negarse por eso y no por otra cosa.
+        $min = [int64](Get-PartitionSupportedSize -DiskNumber $o -PartitionNumber $w1.Numero).SizeMin
+        $i0 = [int64][Math]::Floor(($w1.Inicio + $min) / 1MB) * 1MB - 8MB
+        $t = ''; try { [void](Invoke-ReducirYCrear $f1 $w1.Inicio ($i0 - $w1.Inicio) $i0 ($fin - $i0) 'Datos') } catch { $t = $_.Exception.Message }
+        Comprobar 'Reducir por debajo del mínimo de Windows: se niega y no cambia nada' ($t -match 'como mucho|casi sin espacio' -and $t -match 'No se hizo nada' -and (& $foto) -eq $f0) "mínimo $min; $t"
         $hueco = [int64]1100MB; $t = ''; $r = $null
         try { $r = Invoke-ReducirYCrear $f1 $w1.Inicio ($fin - $hueco - $w1.Inicio) ($fin - $hueco) $hueco 'Datos' } catch { $t = $_.Exception.Message }
         Comprobar 'Reduce la unidad y crea la partición del tamaño exacto' ($r -and $r.Tamano -eq $hueco -and $r.TamReducida -lt $w1.Tamano) "$t $($r.TamReducida) y $($r.Tamano)"
