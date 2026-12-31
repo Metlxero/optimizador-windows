@@ -1,14 +1,17 @@
-# Compila el instalador y lo prueba todo en Windows de verdad. Solo se publica una versión si todo pasa.
+# Cada cambio se compila y se prueba en Windows de verdad. Una etiqueta vX.Y.Z publica esa versión sin repetir
+# las pruebas, pero solo si ese mismo código ya las pasó.
 name: Windows
 on:
   push:
     branches: [main]
+    paths-ignore: ['.github/**', 'README.md']
     tags: ['v*']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   pruebas:
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
     name: ${{ matrix.parte }} (${{ matrix.windows }})
     strategy:
       fail-fast: false
@@ -24,9 +27,7 @@ jobs:
       - uses: actions/checkout@v5
       - name: Compilar el instalador
         if: matrix.parte == 'instalador'
-        run: |
-          $v = '1.0.0'; if ($env:GITHUB_REF -match '^refs/tags/v(\d+\.\d+\.\d+)$') { $v = $Matches[1] }
-          .\instalador\Compilar.ps1 -Version $v
+        run: .\instalador\Compilar.ps1 -Version 0.0.1
       - name: Probar el instalador
         if: matrix.parte == 'instalador'
         run: .\instalador\Probar.ps1 -Exe (Resolve-Path .\Instalar_Optimizador.exe).Path
@@ -53,19 +54,32 @@ jobs:
           if-no-files-found: error
   publicar:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: pruebas
-    runs-on: ubuntu-latest
+    runs-on: windows-2022
+    timeout-minutes: 10
     permissions:
       contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v5
         with:
-          name: instalador
+          fetch-depth: 0
+      - name: Comprobar que este código ya pasó las pruebas
+        shell: bash
+        run: |
+          probado=$(gh run list --workflow windows.yml --branch main --status success --limit 1 --json headSha --jq '.[0].headSha')
+          echo "Último código probado: $probado"
+          git diff --exit-code --stat "$probado" HEAD -- programa instalador LEEME.txt
+      - name: Compilar el instalador
+        shell: powershell
+        run: |
+          if ($env:GITHUB_REF -notmatch '^refs/tags/v(\d+\.\d+\.\d+)$') { throw "Etiqueta no válida: $env:GITHUB_REF" }
+          .\instalador\Compilar.ps1 -Version $Matches[1]
       - name: Crear la versión
-        env:
-          GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
           huella=$(sha256sum Instalar_Optimizador.exe | cut -d' ' -f1)
-          gh release create "$GITHUB_REF_NAME" Instalar_Optimizador.exe --repo "$GITHUB_REPOSITORY" --verify-tag --title "Optimizador ${GITHUB_REF_NAME#v}" --notes "Descarga **Instalar_Optimizador.exe** y ábrelo con doble clic.
+          gh release create "$GITHUB_REF_NAME" Instalar_Optimizador.exe --verify-tag --title "Optimizador ${GITHUB_REF_NAME#v}" --notes "Descarga **Instalar_Optimizador.exe** y ábrelo con doble clic.
 
-          Compilado y probado por GitHub en Windows Server 2022 y 2025. SHA-256: \`$huella\`"
+          Compilado por GitHub. Este código pasó las pruebas en Windows Server 2022 y 2025. SHA-256: \`$huella\`"
