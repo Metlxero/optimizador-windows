@@ -6,6 +6,8 @@ Copia la carpeta entera al PC (por ejemplo al Escritorio). Si la descargaste en 
 
 1. PROBAR (una vez, antes de usar el programa)
    Doble clic en Pruebas.bat. Sigue las instrucciones. Al final crea pruebas.txt.
+   Tarda un par de minutos. La ventana de Pulso de Disco se abre sola unos segundos:
+   no la toques. Sus imágenes quedan en la carpeta capturas_pulso.
    Se ejecuta sin administrador, así que el diagnóstico o la opción del disco
    pueden fallar solo por eso. En ese caso, repítelas con clic derecho >
    "Ejecutar como administrador".
@@ -16,11 +18,28 @@ Copia la carpeta entera al PC (por ejemplo al Escritorio). Si la descargaste en 
    Arranca en SIMULACIÓN: muestra qué haría y no cambia nada.
    Orden recomendado:
      1  Diagnóstico
+     13 Pulso de Disco, para ver si el disco está sano
      S  Pasar a modo real
      12 Respaldar tus archivos en un disco externo
      2  Crear punto de restauración
      3 a 8  Lo que quieras; pregunta antes de cada cambio
      Reinicia, espera 5 minutos y usa 11 para comparar
+
+PULSO DE DISCO (OPCIÓN 13)
+   Se abre en otra ventana. Se puede usar también en simulación, menos la prueba
+   de velocidad.
+   - Salud: BUENO, PRECAUCIÓN, MALO o NO DISPONIBLE, y por qué. El disco solo se
+     consulta: nunca se escribe en él para saber su estado.
+     "No disponible" significa que el disco o su controlador no dan ese dato. Es
+     habitual en discos USB. No quiere decir que esté mal ni que esté bien.
+   - S.M.A.R.T.: la tabla del fabricante. Elige una fila para ver qué significa.
+   - Velocidad: escribe un archivo temporal propio, avisa antes y lo borra al final,
+     también si cancelas. Si se va la luz, lo borra la próxima vez que lo abras.
+     Mide con todo cerrado y el cargador puesto. No la repitas sin motivo: gasta
+     un poco el SSD. Compara solo resultados de este programa, no de otros.
+   - Historial: gráficas y límites para los avisos. Solo avisa con la ventana abierta.
+   - Guardar informe: página web o texto, sin número de serie.
+   Un disco puede fallar sin avisar. Que diga BUENO no sustituye a una copia.
 
 PUNTO DE RESTAURACIÓN Y RESPALDO NO SON LO MISMO
    - El punto de restauración (2) guarda el estado de Windows, NO tus archivos,
@@ -47,6 +66,9 @@ QUÉ HAY QUE PROBAR A MANO, COMO ADMINISTRADOR
              (pestaña de inicio), y usa 10 para volver a activarlo.
    Opción 6 y 7: aplícalas, cierra sesión, mira el resultado y usa 10.
    Opción 8: debe decir SSD y ejecutar TRIM sin errores.
+   Opción 13: abre Pulso de Disco, compara el modelo y mira que haya temperatura u
+             horas. En modo real, haz una prueba de velocidad de 64 MiB y comprueba
+             que al final dice que el archivo temporal se borró.
    Opción 9: DISM y SFC deben terminar sin mensaje de ERROR.
 
 DÓNDE QUEDAN LOS DATOS
@@ -54,3 +76,5 @@ DÓNDE QUEDAN LOS DATOS
      registro.log   todo lo hecho, simulado o fallado
      respaldo.json  valores originales (no lo borres)
      antes.json     medición previa al primer cambio
+     pulso_historial.jsonl  lecturas y velocidades (sin número de serie)
+     pulso_ajustes.json     tus límites para los avisos

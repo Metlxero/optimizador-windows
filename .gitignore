@@ -2,3 +2,5 @@
 diagnostico.txt
 pruebas.txt
 *.log
+capturas_pulso/
+pulso_*.json*

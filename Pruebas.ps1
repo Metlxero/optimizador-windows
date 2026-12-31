@@ -1,6 +1,6 @@
 ﻿# Pruebas del optimizador. Se ejecuta SIN administrador.
 # Solo escribe en carpetas temporales propias y en una clave de registro de prueba,
-# y lo borra todo al terminar (salvo el informe pruebas.txt).
+# y lo borra todo al terminar (salvo pruebas.txt y las imágenes de capturas_pulso).
 #Requires -Version 5.1
 
 $ErrorActionPreference = 'Stop'
@@ -21,7 +21,7 @@ function Titulo($Texto) { $resultados.Add(''); $resultados.Add("== $Texto =="); 
 Titulo 'Sintaxis'
 Comprobar 'Se usa PowerShell 5.1' ($PSVersionTable.PSVersion.Major -eq 5) "$($PSVersionTable.PSVersion)"
 $sintaxisBien = $true
-foreach ($f in 'Comun.ps1', 'OptimizadorW11.ps1', 'Diagnostico.ps1', 'Pruebas.ps1') {
+foreach ($f in 'Comun.ps1', 'OptimizadorW11.ps1', 'Diagnostico.ps1', 'PulsoDisco.ps1', 'Pruebas.ps1', 'PruebasPulso.ps1') {
     $tokens = $null; $errores = $null
     [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $f), [ref]$tokens, [ref]$errores)
     $detalle = ''
@@ -171,11 +171,14 @@ if ($sintaxisBien) {
         }
     }
 
+    # --------------------------------------------------------- Pulso de Disco
+    . (Join-Path $PSScriptRoot 'PruebasPulso.ps1')
+
     # ------------------------------------------- El .bat en una carpeta con espacios
     Titulo 'El .bat en una carpeta con espacios (necesita que mires)'
     $destino = Join-Path $env:TEMP "Prueba con espacios $PID"
     New-Item -ItemType Directory -Path $destino -Force | Out-Null
-    foreach ($f in 'Abrir_Optimizador.bat', 'OptimizadorW11.ps1', 'Comun.ps1', 'Diagnostico.ps1') {
+    foreach ($f in 'Abrir_Optimizador.bat', 'OptimizadorW11.ps1', 'Comun.ps1', 'Diagnostico.ps1', 'PulsoDisco.ps1') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) -Destination $destino
     }
     Write-Host 'Se va a abrir el optimizador desde una carpeta con espacios. Acepta el permiso,'

@@ -806,33 +806,91 @@ function Respaldar-Archivos {
     Write-Host "  Detalle en $detalle. No borres los originales ni reinstales todavía."
 }
 
+# ------------------------------------------------------------ 13. Pulso de Disco
+
+function Abrir-PulsoDisco {
+    $ruta = Join-Path $PSScriptRoot 'PulsoDisco.ps1'
+    if (-not (Test-Path -LiteralPath $ruta)) { Fallo 'Falta PulsoDisco.ps1. Copia toda la carpeta del programa.'; return }
+    $argumentos = "-NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$ruta`""
+    if ($Simular) {
+        $argumentos += ' -SinVelocidad'
+        Write-Host 'En simulación puedes ver la salud, pero no la prueba de velocidad (escribe un archivo temporal).'
+    }
+    # Ventana aparte: el menú sigue disponible y nada se bloquea.
+    $proceso = Start-Process -FilePath 'powershell.exe' -ArgumentList $argumentos -PassThru
+    [void]$proceso.Handle   # sin esto, Windows no conserva el código de salida
+    Write-Host 'Abriendo Pulso de Disco en otra ventana...'
+    if ($proceso.WaitForExit(4000) -and $proceso.ExitCode -ne 0) { Fallo "Pulso de Disco se cerró al abrir (código $($proceso.ExitCode)). Mira $Registro" }
+}
+
 # --------------------------------------------------------------------- Menú
 
 if ($SoloFunciones) { return }
 
-if (-not $EsAdmin) { Write-Host 'Sin permisos de administrador: solo se permite la simulación.' -ForegroundColor Yellow }
-if ($OtraCuenta) { Write-Host 'AVISO: se abrió con una cuenta distinta a la de tu sesión. Los ajustes de tu usuario no se cambiarán.' -ForegroundColor Yellow }
+$Menu = @(
+    @('VER CÓMO ESTÁ EL EQUIPO', @(
+        @('1', 'Diagnóstico', 'qué lo hace lento'),
+        @('13', 'Pulso de Disco', 'salud y velocidad de los discos'),
+        @('11', 'Comparar', 'antes y después de los cambios'))),
+    @('ANTES DE CAMBIAR NADA', @(
+        @('12', 'Respaldar mis archivos', 'copia en otro disco'),
+        @('2', 'Punto de restauración', 'guarda el estado de Windows'))),
+    @('OPTIMIZAR', @(
+        @('3', 'Programas de inicio', 'y en segundo plano'),
+        @('4', 'Limpiar temporales', 'solo los de más de 2 días'),
+        @('5', 'Quitar apps', 'las que vienen preinstaladas'),
+        @('6', 'Reducir efectos', 'animaciones y transparencias'),
+        @('7', 'Quitar extras', 'sugerencias, widgets y resultados web'),
+        @('8', 'Optimizar el disco', 'TRIM o desfragmentar'))),
+    @('REPARAR Y VOLVER ATRÁS', @(
+        @('9', 'Reparar Windows', 'DISM y SFC'),
+        @('10', 'Deshacer los ajustes', 'vuelve a los valores guardados')))
+)
+
+function Mostrar-Menu {
+    Clear-Host
+    $linea = '─' * 64
+    Write-Host ''
+    Write-Host '   OPTIMIZADOR' -ForegroundColor Cyan -NoNewline
+    Write-Host '  para Windows 10 y 11' -ForegroundColor Gray
+    Write-Host "   $linea" -ForegroundColor DarkCyan
+    if ($Simular) {
+        Write-Host '   SIMULACIÓN ' -ForegroundColor Black -BackgroundColor Green -NoNewline
+        Write-Host '  No se cambia nada. Pulsa S para aplicar de verdad.' -ForegroundColor Green
+    } else {
+        Write-Host '   MODO REAL ' -ForegroundColor Black -BackgroundColor Yellow -NoNewline
+        Write-Host '  Se aplican los cambios, preguntando antes. S vuelve a simular.' -ForegroundColor Yellow
+    }
+    if (-not $EsAdmin) { Write-Host '   Sin permisos de administrador: solo se permite la simulación.' -ForegroundColor Yellow }
+    if ($OtraCuenta) { Write-Host '   AVISO: se abrió con una cuenta distinta a la de tu sesión. Los ajustes de tu usuario no se cambiarán.' -ForegroundColor Yellow }
+    foreach ($grupo in $Menu) {
+        Write-Host ''
+        Write-Host "   $($grupo[0])" -ForegroundColor DarkCyan
+        foreach ($o in $grupo[1]) {
+            Write-Host ('   {0,3}  ' -f $o[0]) -ForegroundColor Cyan -NoNewline
+            Write-Host ('{0,-24}' -f $o[1]) -ForegroundColor White -NoNewline
+            Write-Host $o[2] -ForegroundColor Gray
+        }
+    }
+    Write-Host ''
+    Write-Host "   $linea" -ForegroundColor DarkCyan
+    Write-Host '     S  ' -ForegroundColor Cyan -NoNewline; Write-Host 'Cambiar entre simulación y modo real' -ForegroundColor White
+    Write-Host '     0  ' -ForegroundColor Cyan -NoNewline; Write-Host 'Salir' -ForegroundColor White
+}
+
+# La consola normal tiene 30 líneas y el menú ocupa algunas más: se agranda si cabe en la pantalla.
+try {
+    $consola = $Host.UI.RawUI
+    $alto = [Math]::Min(38, $consola.MaxPhysicalWindowSize.Height)
+    if ($consola.WindowSize.Height -lt $alto) {
+        $medida = $consola.WindowSize; $medida.Height = $alto
+        $consola.WindowSize = $medida
+    }
+} catch { }   # otras consolas no lo permiten; el menú funciona igual
 
 do {
-    Write-Host ''
-    Write-Host '=== OPTIMIZADOR PARA WINDOWS 10 Y 11 ===' -ForegroundColor Cyan
-    if ($Simular) { Write-Host 'MODO SIMULACIÓN: no se cambia nada (pulsa S para aplicar de verdad)' -ForegroundColor Green }
-    else { Write-Host 'MODO REAL: los cambios se aplican, preguntando antes (S vuelve a simulación)' -ForegroundColor Yellow }
-    Write-Host '  1. Diagnóstico'
-    Write-Host '  2. Crear punto de restauración (hazlo antes de cambiar nada)'
-    Write-Host '  3. Programas de inicio y en segundo plano'
-    Write-Host '  4. Limpiar temporales de más de 2 días'
-    Write-Host '  5. Quitar apps preinstaladas'
-    Write-Host '  6. Reducir animaciones y transparencias'
-    Write-Host '  7. Quitar sugerencias, widgets y resultados web'
-    Write-Host '  8. Optimizar el disco'
-    Write-Host '  9. Reparar Windows (DISM y SFC)'
-    Write-Host ' 10. Deshacer los ajustes'
-    Write-Host ' 11. Comparar antes y después'
-    Write-Host ' 12. Respaldar mis archivos en otro disco'
-    Write-Host '  S. Cambiar entre simulación y modo real'
-    Write-Host '  0. Salir'
-    $opcion = (Read-Host "`nElige una opción").Trim()
+    Mostrar-Menu
+    $opcion = (Read-Host "`n   Elige una opción").Trim()
     try {
         switch ($opcion) {
             '1'  { & (Join-Path $PSScriptRoot 'Diagnostico.ps1') }
@@ -847,6 +905,7 @@ do {
             '10' { Deshacer-Cambios }
             '11' { Comparar-AntesDespues }
             '12' { Respaldar-Archivos }
+            '13' { Abrir-PulsoDisco }
             's'  {
                 if (-not $EsAdmin) { Write-Host 'Hace falta abrir el programa como administrador.' }
                 else {
@@ -860,6 +919,8 @@ do {
     } catch {
         Fallo "La opción $opcion no terminó: $($_.Exception.Message)"
     }
+    # Pausa para leer el resultado: el menú limpia la pantalla.
+    if ($opcion -ne '0' -and -not ($opcion -eq 's' -and $Simular -and $EsAdmin)) { Read-Host "`nPresiona Enter para volver al menú" | Out-Null }
 } while ($opcion -ne '0')
 
 Write-Host "Registro de cambios: $Registro"

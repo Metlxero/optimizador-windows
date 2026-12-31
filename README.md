@@ -2,8 +2,9 @@
 
 Programa en PowerShell 5.1, con menú en español. No instala nada.
 
-> **Aviso:** todavía no se ha probado en un Windows real. Solo se revisó la sintaxis con
-> PowerShell 7 y la lógica con un Windows simulado. Ejecuta primero `Pruebas.bat`.
+> **Aviso:** las pruebas automáticas del optimizador pasaron en un equipo con Windows 10. Los cambios
+> en modo real, Windows 11 y la ventana **Pulso de Disco** todavía no se han probado en un Windows real.
+> Ejecuta primero `Pruebas.bat`.
 
 ## Descargar y usar
 
@@ -19,6 +20,10 @@ Diagnóstico, punto de restauración, programas de inicio y en segundo plano, li
 temporales, apps preinstaladas, efectos visuales, sugerencias y widgets, optimización del
 disco, reparación con DISM y SFC, deshacer ajustes, comparación antes y después, y
 respaldo de tus archivos en otro disco.
+
+**Pulso de Disco** (opción 13) muestra en una ventana la salud de los discos (S.M.A.R.T. y NVMe),
+temperatura, vida restante, prueba de velocidad, historial e informes sin número de serie. Consulta
+los discos en solo lectura; la prueba de velocidad usa un archivo temporal propio y lo borra.
 
 No toca Defender, el firewall, Windows Update, los controladores ni los servicios.
 
