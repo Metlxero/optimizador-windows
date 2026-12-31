@@ -203,4 +203,5 @@ if ($Parte -eq 'reparar') {
         Comprobar 'Reparar Windows: DISM y SFC terminan y se lee su mensaje' ($pregunta -eq 'sino' -and $fin -and -not $UI.Trabajo -and $UI.Log.Text -match 'DISM (terminó|falló)' -and $UI.Log.Text -match 'SFC terminó') "$($UI.Situacion) $($UI.Log.Text)"
     }
 }
+$UI.Form.Close(); $UI.Form.Dispose()      # como hace el programa: primero se cierra la ventana
 Write-Host "FALLOS: $script:fallosReal"; [Environment]::Exit([int]($script:fallosReal -gt 0))
