@@ -9,39 +9,44 @@ permissions:
   contents: read
 jobs:
   pruebas:
+    name: ${{ matrix.parte }} (${{ matrix.windows }})
     strategy:
       fail-fast: false
       matrix:
         windows: [windows-2022, windows-2025]
+        parte: [instalador, clonador, programa]
     runs-on: ${{ matrix.windows }}
-    timeout-minutes: 45
+    timeout-minutes: 30
     defaults:
       run:
         shell: powershell
     steps:
       - uses: actions/checkout@v5
       - name: Compilar el instalador
+        if: matrix.parte == 'instalador'
         run: |
           $v = '1.0.0'; if ($env:GITHUB_REF -match '^refs/tags/v(\d+\.\d+\.\d+)$') { $v = $Matches[1] }
           .\instalador\Compilar.ps1 -Version $v
       - name: Probar el instalador
+        if: matrix.parte == 'instalador'
         run: .\instalador\Probar.ps1 -Exe (Resolve-Path .\Instalar_Optimizador.exe).Path
       - name: Probar el clonador con discos virtuales
-        if: always()
+        if: matrix.parte == 'clonador'
         run: .\programa\PruebasClonador.ps1 -Automatico
       - name: Probar el programa
-        if: always()
-        timeout-minutes: 25
+        if: matrix.parte == 'programa'
         run: .\programa\Pruebas.ps1 -Automatico
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: resultados-${{ matrix.windows }}
+          name: resultados-${{ matrix.parte }}-${{ matrix.windows }}
           path: |
             programa/pruebas.txt
             programa/capturas_pulso
+          if-no-files-found: ignore
+      # El archivo que se publica es el mismo que ha pasado la prueba.
       - uses: actions/upload-artifact@v4
-        if: matrix.windows == 'windows-2022'
+        if: matrix.parte == 'instalador' && matrix.windows == 'windows-2022'
         with:
           name: instalador
           path: Instalar_Optimizador.exe
