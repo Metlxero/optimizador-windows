@@ -2,7 +2,7 @@
 param([Parameter(Mandatory = $true)][string]$Exe, [string]$Capturas = (Join-Path $PSScriptRoot '..\programa\capturas_pulso'))
 $ErrorActionPreference = 'Stop'; $script:mal = 0
 function Comprobar($n, [bool]$b, $d = '') { if (-not $b) { $script:mal++ }; Write-Host ('[{0}] {1}  ({2})' -f $(if ($b) { 'OK' } else { 'FALLA' }), $n, $d) }
-function Lanzar($Ruta, $Que) { $p = Start-Process -FilePath $Ruta -ArgumentList $Que -PassThru; if (-not $p.WaitForExit(240000)) { $p.Kill(); return -99 }; return $p.ExitCode }
+function Lanzar($Ruta, $Que) { $extra = @{}; if ($Que) { $extra.ArgumentList = $Que }; $p = Start-Process -FilePath $Ruta @extra -PassThru; if (-not $p.WaitForExit(240000)) { $p.Kill(); return -99 }; return $p.ExitCode }
 $destino = Join-Path $env:ProgramFiles 'Optimizador para Windows'; $programa = Join-Path $destino 'programa'; $app = Join-Path $destino 'Optimizador.exe'
 $accesos = @([Environment]::GetFolderPath('CommonPrograms'), [Environment]::GetFolderPath('CommonDesktopDirectory') | ForEach-Object { Join-Path $_ 'Optimizador para Windows.lnk' })
 $clave = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\OptimizadorParaWindows'

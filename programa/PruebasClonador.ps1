@@ -38,7 +38,10 @@ function Get-Virtual($Ruta) {
 }
 function Get-Huellas($Raiz) {
     $h = @{}
-    foreach ($a in @(Get-ChildItem -LiteralPath $Raiz -Recurse -File -Force | Where-Object { $_.FullName -notmatch 'System Volume Information|\\config\\SYSTEM' })) { $h[$a.FullName.Substring($Raiz.Length)] = (Get-FileHash -LiteralPath $a.FullName).Hash }
+    # "System Volume Information" es de Windows y no deja entrar: se salta sin callar otros errores.
+    $arriba = @(Get-ChildItem -LiteralPath "$Raiz\" -Force | Where-Object { $_.Name -ne 'System Volume Information' })
+    $todos = @($arriba | Where-Object { -not $_.PSIsContainer }) + @($arriba | Where-Object { $_.PSIsContainer } | ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -Recurse -File -Force })
+    foreach ($a in @($todos | Where-Object { $_.FullName -notmatch '\\config\\SYSTEM' })) { $h[$a.FullName.Substring($Raiz.Length)] = (Get-FileHash -LiteralPath $a.FullName).Hash }
     return $h
 }
 

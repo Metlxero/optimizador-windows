@@ -104,7 +104,9 @@ Seccion 'Discos' {
         if ("$($f.HealthStatus)" -ne 'Healthy') { $d.DiscoMal = $f.FriendlyName }
         try {
             $r = $f | Get-StorageReliabilityCounter
-            Linea "    Desgaste: $($r.Wear) %   Temperatura: $($r.Temperature) C   Horas encendido: $($r.PowerOnHours)   Errores de lectura: $($r.ReadErrorsTotal)"
+            $dato = { param($v, $u) if ("$v" -eq '') { 'no disponible' } else { "$v$u" } }
+            $temp = if ($r.Temperature) { "$($r.Temperature) C" } else { 'no disponible' }   # 0 significa que el disco no la da
+            Linea "    Desgaste: $(& $dato $r.Wear ' %')   Temperatura: $temp   Horas encendido: $(& $dato $r.PowerOnHours '')   Errores de lectura: $(& $dato $r.ReadErrorsTotal '')"
         } catch {
             Linea '    Desgaste y temperatura: no disponibles (requiere administrador o el disco no los informa).'
         }

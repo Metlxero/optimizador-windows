@@ -51,7 +51,10 @@ if ($sintaxisBien) {
         $informeRuta = Join-Path $PSScriptRoot 'diagnostico.txt'
         $texto = Get-Content -LiteralPath $informeRuta -Raw -Encoding UTF8
         Comprobar 'El diagnóstico genera el informe' ($texto -match 'EN ORDEN DE IMPACTO')
-        Comprobar 'Todas las secciones se pudieron leer (sin administrador puede fallar alguna)' ($texto -notmatch 'NO SE PUDO LEER')
+        $sinLeer = @($texto -split "`r?`n" | Where-Object { $_ -match 'NO SE PUDO LEER' })
+        # Windows Server no tiene Centro de seguridad; en Windows 10 y 11 sí debe leerse todo.
+        if ((Get-CimInstance Win32_OperatingSystem).ProductType -ne 1 -and $texto -match 'Fallaron: Energía y antivirus\.' -and $sinLeer.Count -eq 1) { Comprobar 'Se leyó todo menos el antivirus, que Windows Server no informa' $true }
+        else { Comprobar 'Todas las secciones se pudieron leer (sin administrador puede fallar alguna)' ($sinLeer.Count -eq 0) ($sinLeer -join ' / ') }
 
         # ------------------------------------------------------------ Simulación
         Titulo 'Modo simulación'
