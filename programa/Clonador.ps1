@@ -59,6 +59,9 @@ namespace PulsoClon
             this.ruta = ruta;
             h = Api.CreateFileW(ruta, escribir ? 0xC0000000u : 0x80000000u, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
             if (h.IsInvalid) throw new IOException("No se pudo abrir " + ruta + ": " + Texto());
+            // FSCTL_ALLOW_EXTENDED_DASD_IO: sin esto NTFS no deja leer el último sector del volumen, donde guarda la copia del
+            // sector de arranque. En un disco entero no hace falta y falla sin más; si algo falta, Leer da el error.
+            int n; Api.DeviceIoControl(h, 0x00090083, null, 0, null, 0, out n, IntPtr.Zero);
         }
         static string Texto() { return new Win32Exception(Marshal.GetLastWin32Error()).Message; }
         void Ir(long p) { if (!Api.SetFilePointerEx(h, p, IntPtr.Zero, 0)) throw new IOException("No se pudo ir a la posición " + p + " de " + ruta + ": " + Texto()); }
