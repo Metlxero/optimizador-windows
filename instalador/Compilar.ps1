@@ -5,7 +5,8 @@ if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "Versión no válida: $Version
 $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $csc)) { throw 'No se encuentra el compilador de .NET Framework.' }
 $programa = (Resolve-Path (Join-Path $PSScriptRoot '..\programa')).Path
-$incluir = @(Get-ChildItem -LiteralPath $programa -File | Where-Object { $_.Name -match '\.(ps1|ico|txt)$' -and $_.Name -notmatch '^(Pruebas|PruebasPulso|PruebasVentana)\.ps1$|^(pruebas|diagnostico)' -or $_.Name -eq 'Menu_Texto.bat' })
+. (Join-Path $PSScriptRoot 'Archivos.ps1')
+$incluir = @(Get-ArchivosPrograma $programa)
 $leeme = Get-Item -LiteralPath (Join-Path $PSScriptRoot '..\LEEME.txt')
 $v = Join-Path $env:TEMP "optimizador_version_$PID.cs"
 $orden = @('/nologo', '/target:winexe', '/platform:anycpu', '/optimize+', '/codepage:65001', '/warnaserror+', "/out:$Salida",

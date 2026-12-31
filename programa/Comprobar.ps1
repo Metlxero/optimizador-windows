@@ -10,6 +10,9 @@ try {
         foreach ($f in @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.ps1')) {
             $t = $null; $e = $null
             [void][Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$t, [ref]$e)
+            foreach ($m in [regex]::Matches([IO.File]::ReadAllText($f.FullName), "'(\w+\.(?:ps1|ico))'")) {
+                if ($f.Name -notlike 'Pruebas*' -and -not (Test-Path -LiteralPath (Join-Path $PSScriptRoot $m.Groups[1].Value))) { $mal += "Falta $($m.Groups[1].Value), que necesita $($f.Name)." }
+            }
             if ($e.Count) { $mal += "$($f.Name), línea $($e[0].Extent.StartLineNumber): $($e[0].Message)" }
         }
         if (-not $mal.Count) {

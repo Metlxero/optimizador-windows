@@ -13,6 +13,27 @@ $c = Lanzar $Exe '/instalar /silencioso'
 Comprobar 'Instala sin errores' ($c -eq 0) "código $c $(if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Raw })"
 Comprobar 'Están el programa y sus archivos' ((Test-Path -LiteralPath $app) -and (Test-Path -LiteralPath (Join-Path $programa 'VentanaOptimizador.ps1')) -and (Test-Path -LiteralPath (Join-Path $programa 'LEEME.txt'))) "$(@(Get-ChildItem -LiteralPath $programa).Count) archivos"
 $distintos = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot '..\programa') -Filter '*.ps1' | Where-Object { $i = Join-Path $programa $_.Name; (Test-Path -LiteralPath $i) -and (Get-FileHash -LiteralPath $i).Hash -ne (Get-FileHash -LiteralPath $_.FullName).Hash })
+$noEstan = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot '..\programa') -Filter '*.ps1' | Where-Object { $_.Name -notin 'Pruebas.ps1', 'PruebasPulso.ps1', 'PruebasVentana.ps1' -and -not (Test-Path -LiteralPath (Join-Path $programa $_.Name)) } | ForEach-Object { $_.Name })
+Comprobar 'No falta ningún archivo del programa' ($noEstan.Count -eq 0) ($noEstan -join ', ')
+$informe = Join-Path $env:LOCALAPPDATA 'OptimizadorW11\diagnostico.txt'; if (Test-Path -LiteralPath $informe) { Remove-Item -LiteralPath $informe }
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $programa 'Diagnostico.ps1') | Out-Null
+Comprobar 'El diagnóstico instalado funciona y guarda su informe' ((Test-Path -LiteralPath $informe) -and (Get-Content -LiteralPath $informe -Raw -Encoding UTF8) -match 'EN ORDEN DE IMPACTO') "código $LASTEXITCODE"
+# Lo mismo que pulsar cada tarjeta, en simulación y con los archivos instalados.
+$guion = Join-Path $env:TEMP 'optimizador_tarjetas.ps1'
+[IO.File]::WriteAllText($guion, @'
+param($Programa)
+. (Join-Path $Programa 'VentanaOptimizador.ps1') -SoloVentana
+New-VentanaOptimizador; $UI.Form.Show(); $UI.Reloj.Stop(); $mal = @()
+foreach ($a in @($Acciones.Values | ForEach-Object { $_ })) {
+    if ($a.Tarea -eq 'Abrir-PulsoDisco') { continue }
+    Empezar-Accion $a; $r = [Diagnostics.Stopwatch]::StartNew()
+    while ($UI.Trabajo -and -not $UI.Preguntando -and $r.Elapsed.TotalSeconds -lt 120) { [Windows.Forms.Application]::DoEvents(); Latido-Optimizador; Start-Sleep -Milliseconds 20 }
+    if ($UI.Trabajo -or $UI.Preguntando -or $UI.Situacion -notmatch '^Terminado') { $mal += "$($a.Titulo): $($UI.Situacion)" }
+}
+[Console]::Out.WriteLine($mal -join '; '); [Environment]::Exit([int]($mal.Count -gt 0))
+'@, (New-Object Text.UTF8Encoding -ArgumentList $true))
+$sale = & powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $guion $programa; $c = $LASTEXITCODE; Remove-Item -LiteralPath $guion
+Comprobar 'Todas las tarjetas funcionan con el programa instalado' ($c -eq 0) "código $c $($sale | Select-Object -Last 1)"
 Comprobar 'Los archivos instalados son idénticos a los originales' ($distintos.Count -eq 0) ($distintos -join ', ')
 Comprobar 'Crea los dos accesos directos' (@($accesos | Where-Object { Test-Path -LiteralPath $_ }).Count -eq 2)
 Comprobar 'Aparece en Aplicaciones instaladas' ((Test-Path -LiteralPath $clave) -and (Get-ItemProperty -LiteralPath $clave).UninstallString -like '*Optimizador.exe*')
