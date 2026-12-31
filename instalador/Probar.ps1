@@ -30,7 +30,8 @@ foreach ($a in @($Acciones.Values | ForEach-Object { $_ })) {
     while ($UI.Trabajo -and -not $UI.Preguntando -and $r.Elapsed.TotalSeconds -lt 120) { [Windows.Forms.Application]::DoEvents(); Latido-Optimizador; Start-Sleep -Milliseconds 20 }
     if ($UI.Trabajo -or $UI.Preguntando -or $UI.Situacion -notmatch '^Terminado') { $mal += "$($a.Titulo): $($UI.Situacion)" }
 }
-[Console]::Out.WriteLine($mal -join '; '); [Environment]::Exit([int]($mal.Count -gt 0))
+$UI.Form.Close(); $UI.Form.Dispose()
+[Console]::Out.WriteLine('Fin. ' + ($mal -join '; ')); [Environment]::Exit([int]($mal.Count -gt 0))
 '@, (New-Object Text.UTF8Encoding -ArgumentList $true))
 $sale = & powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $guion $programa; $c = $LASTEXITCODE; Remove-Item -LiteralPath $guion
 Comprobar 'Todas las tarjetas funcionan con el programa instalado' ($c -eq 0) "código $c $($sale | Select-Object -Last 1)"
@@ -49,7 +50,7 @@ if ($ventana) {
         $z = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $f = New-Object Drawing.Bitmap -ArgumentList $z.Width, $z.Height; $g = [Drawing.Graphics]::FromImage($f)
         $g.CopyFromScreen($z.Location, [Drawing.Point]::Empty, $z.Size); $f.Save((Join-Path $Capturas 'Instalado.png')); $g.Dispose(); $f.Dispose()
     } catch { Write-Host "Sin captura: $($_.Exception.Message)" }
-    [void]$ventana.CloseMainWindow(); Comprobar 'La ventana se cierra bien' ($ventana.WaitForExit(15000))
+    [void]$ventana.Handle; [void]$ventana.CloseMainWindow(); $sale = $ventana.WaitForExit(15000); Comprobar 'La ventana se cierra bien' ($sale -and $ventana.ExitCode -eq 0) "código $($ventana.ExitCode)"
 }
 
 Set-Content -LiteralPath (Join-Path $programa 'mio.txt') -Value 'x'

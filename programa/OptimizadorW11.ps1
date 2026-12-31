@@ -657,6 +657,27 @@ function Test-Dentro($Hija, $Madre) {
 # Junciones y enlaces simbólicos. Los archivos en la nube (OneDrive) no cuentan como enlace.
 function Test-Enlace($Elemento) {
     if (-not ($Elemento.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+    # La clase se lee del listado de la carpeta, sin entrar. Los accesos antiguos de Windows ("My Music" dentro de
+    # Documentos) no dejan entrar, y sin esto parecerían carpetas ilegibles. Los archivos de OneDrive no son enlaces.
+    try {
+        if (-not ('Opt.Enlace' -as [type])) {
+            Add-Type -Namespace Opt -Name Enlace -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode, Pack = 4)] public struct Datos {
+    public uint Atributos; public long Creado, Usado, Escrito; public uint TamAlto, TamBajo, Etiqueta, Otro;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Nombre;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)] public string Corto; }
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr FindFirstFileW(string ruta, out Datos datos);
+[DllImport("kernel32.dll")] static extern bool FindClose(IntPtr h);
+public static bool Es(string ruta) {
+    if (ruta.Length > 1 && ruta[1] == ':') ruta = @"\\?\" + ruta;
+    Datos d; IntPtr h = FindFirstFileW(ruta, out d);
+    if (h == new IntPtr(-1)) throw new System.ComponentModel.Win32Exception();
+    FindClose(h);
+    return (d.Atributos & 0x400) != 0 && (d.Etiqueta & 0x20000000) != 0; }
+'@
+        }
+        return [Opt.Enlace]::Es($Elemento.FullName)
+    } catch { }   # si no se puede, se pregunta de la otra forma
     try { $tipo = (Get-Item -LiteralPath $Elemento.FullName -Force).LinkType } catch { return $false }
     return ($tipo -eq 'Junction' -or $tipo -eq 'SymbolicLink')
 }

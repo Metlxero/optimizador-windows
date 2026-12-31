@@ -146,6 +146,10 @@ if ($sintaxisBien) {
         $copias = Join-Path $trabajo 'destino con espacios'
         New-Item -ItemType Directory -Path $copias, (Join-Path $zona 'sub carpeta') -Force | Out-Null
         Set-Content -LiteralPath (Join-Path $zona 'sub carpeta\foto [1].jpg') -Value 'foto'
+        # Como "My Music" en Documentos: un acceso que no deja entrar. No es un archivo perdido.
+        $cerrado = Join-Path $zona 'My Music'
+        New-Item -ItemType Junction -Path $cerrado -Target $fuera | Out-Null
+        & "$env:SystemRoot\System32\icacls.exe" $cerrado /deny '*S-1-1-0:(RD)' /L /Q | Out-Null
         function Get-CarpetasPersonales { [pscustomobject]@{ Nombre = 'Documentos'; Ruta = $zona } }
         function Test-Destino($Destino, $Carpetas) { }   # la prueba copia dentro del disco de Windows
         function Test-MismoDisco($Letra) { $false }
@@ -160,6 +164,8 @@ if ($sintaxisBien) {
         Comprobar 'Los originales siguen ahí' (Test-Path -LiteralPath $nuevo)
         Comprobar 'Declara el respaldo completo' ([bool](Select-String -LiteralPath $Registro -SimpleMatch 'Respaldo completo' -Quiet))
 
+        Comprobar 'Un acceso antiguo de Windows no se toma por carpeta ilegible' ((Test-Enlace (Get-Item -LiteralPath $cerrado -Force)) -and @(Get-ArchivosRespaldo $zona | Where-Object { $_.Ilegible }).Count -eq 0)
+
         [System.IO.Directory]::Delete($union)   # quita solo el enlace
     } catch {
         Comprobar 'Las pruebas terminaron sin errores' $false "$($_.Exception.Message) (línea $($_.InvocationInfo.ScriptLineNumber))"
@@ -168,8 +174,9 @@ if ($sintaxisBien) {
         [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree('Software\OptimizadorW11_Prueba', $false)
         Comprobar 'Clave de prueba borrada' (-not (Test-Path -LiteralPath $claveP))
         if (Test-Path -LiteralPath $trabajo) {
-            if (Test-Path -LiteralPath (Join-Path $trabajo 'zona con espacios\enlace')) {
-                [System.IO.Directory]::Delete((Join-Path $trabajo 'zona con espacios\enlace'))
+            foreach ($e in 'enlace', 'My Music') {
+                $e = Join-Path $trabajo "zona con espacios\$e"
+                if (Test-Path -LiteralPath $e) { [System.IO.Directory]::Delete($e) }
             }
             Remove-Item -LiteralPath $trabajo -Recurse -Force
         }

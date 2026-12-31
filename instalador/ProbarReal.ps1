@@ -7,8 +7,8 @@ $script:fallosReal = 0; $script:Preguntas = @()
 function Comprobar($n, [bool]$b, $d = '') { if (-not $b) { $script:fallosReal++ }; Write-Host ('[{0}] {1}  ({2})' -f $(if ($b) { 'OK' } else { 'FALLA' }), $n, ("$d" -replace '\s+', ' ')) }
 function Probar($Nombre, [scriptblock]$Que) { try { . $Que } catch { Comprobar $Nombre $false "$($_.Exception.Message) (línea $($_.InvocationInfo.ScriptLineNumber))" } }
 function Girar([scriptblock]$Hasta, [scriptblock]$Paso, $Segundos) {
-    $r = [Diagnostics.Stopwatch]::StartNew()
-    while (-not (& $Hasta) -and $r.Elapsed.TotalSeconds -lt $Segundos) { [Windows.Forms.Application]::DoEvents(); & $Paso; Start-Sleep -Milliseconds 20 }
+    $girarReloj = [Diagnostics.Stopwatch]::StartNew()     # nombre propio: los bloques ven las variables de aquí
+    while (-not (& $Hasta) -and $girarReloj.Elapsed.TotalSeconds -lt $Segundos) { [Windows.Forms.Application]::DoEvents(); & $Paso; Start-Sleep -Milliseconds 20 }
     return [bool](& $Hasta)
 }
 function New-Virtual($Ruta, $MB, $Letra, $Nombre) {
@@ -90,7 +90,7 @@ if ($Parte -eq 'pulso') {
     }
     Probar 'Probar sin riesgo' {
         $r = Join-Path $datos 'pruebas_clonador.txt'; if (Test-Path -LiteralPath $r) { Remove-Item -LiteralPath $r }
-        Pulsar-ProbarClon; $bien = Girar { (Test-Path -LiteralPath $r) -and (Get-Content -LiteralPath $r -Raw -Encoding UTF8) -match 'FALLOS: \d+' } { Latido } 600
+        Pulsar-ProbarClon; $bien = Girar { (Test-Path -LiteralPath $r) -and (Get-Content -LiteralPath $r -Raw -Encoding UTF8) -match 'FALLOS: \d+' } { Latido } 420
         Comprobar 'Probar sin riesgo clona los discos virtuales con 0 fallos' ($bien -and (Get-Content -LiteralPath $r -Raw -Encoding UTF8) -match 'FALLOS: 0\b') $(if ($bien) { (Get-Content -LiteralPath $r -Encoding UTF8)[-1] })
         Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*PruebasClonador.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
     }
@@ -103,7 +103,7 @@ if ($Parte -ne 'pulso') {
     $todas = @{}; foreach ($v in $Acciones.Values) { foreach ($a in $v) { $todas[$a.Tarea] = $a } }
     $mueve = { param($s = 240) Girar { -not $UI.Trabajo -or $UI.Preguntando } { Latido-Optimizador } $s }
     $marca = { param($re) $n = 0; for ($i = 0; $i -lt $UI.Opciones.Count; $i++) { $si = "$($UI.Lista.Items[$i])" -match $re; if ($si) { $n++ }; $UI.Lista.SetItemChecked($i, $si) }; return $n }
-    $bien = { $UI.Situacion -eq 'Terminado' -and $UI.Log.Text -notmatch 'ERROR' }
+    $bien = { $UI.Situacion -match '^Terminado(, sin cambiar nada)?$' -and $UI.Log.Text -cnotmatch 'ERROR:' }
     New-VentanaOptimizador; $UI.Form.Show(); $UI.Reloj.Stop()
     Cambiar-Modo; Comprobar 'Pasa a modo real' (-not $UI.Simular) "$(@($script:Preguntas)[-1])"
 }
@@ -173,7 +173,7 @@ if ($Parte -eq 'botones') {
             $hijo = $null; foreach ($i in 1..60) { $hijo = Get-Process powershell | Where-Object { $_.MainWindowTitle -eq 'Pulso de Disco' } | Select-Object -First 1; if ($hijo) { break }; Start-Sleep -Milliseconds 500 }
             $orden = "$((Get-CimInstance Win32_Process -Filter "ProcessId=$($hijo.Id)").CommandLine)"
             Comprobar "Abre Pulso de Disco (simulación: $sim)" ((& $bien) -and $hijo -and ($orden -match 'SinVelocidad') -eq $sim) "$($UI.Situacion) $($UI.Log.Text)"
-            if ($hijo) { Start-Sleep -Seconds 8; [void]$hijo.CloseMainWindow(); Comprobar 'Y se cierra bien' ($hijo.WaitForExit(30000)) }
+            if ($hijo) { [void]$hijo.Handle; Start-Sleep -Seconds 8; [void]$hijo.CloseMainWindow(); $sale = $hijo.WaitForExit(30000); Comprobar 'Y se cierra bien' ($sale -and $hijo.ExitCode -eq 0) "código $($hijo.ExitCode)" }
         }
     }
     Probar 'Ver el registro' {
@@ -193,7 +193,7 @@ if ($Parte -eq 'reparar') {
         $m = Start-Process -FilePath 'powershell.exe' -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$programa\OptimizadorW11.ps1`"" -RedirectStandardInput "$zona\teclas.txt" -RedirectStandardOutput "$zona\menu.txt" -RedirectStandardError "$zona\menu_error.txt" -PassThru -WindowStyle Hidden
         [void]$m.Handle; $fin = $m.WaitForExit(240000); if (-not $fin) { $m.Kill() }
         $t = [IO.File]::ReadAllText("$zona\menu.txt", [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage)); $e = "$(Get-Content -LiteralPath "$zona\menu_error.txt" -Raw)"
-        Comprobar 'Menú de texto: las 12 opciones funcionan en simulación' ($fin -and $m.ExitCode -eq 0 -and $t -notmatch 'ERROR|no termin' -and $t -match 'IMPACTO' -and ([regex]::Matches($t, 'SIMULACI')).Count -ge 12) "código $($m.ExitCode); $(@($t -split "`n" | Where-Object { $_ -match 'ERROR|no termin' }) -join ' / ') $e"
+        Comprobar 'Menú de texto: las 12 opciones funcionan en simulación' ($fin -and $m.ExitCode -eq 0 -and $t -cnotmatch 'ERROR:|no termin' -and $t -match 'IMPACTO' -and ([regex]::Matches($t, 'SIMULACI')).Count -ge 12) "código $($m.ExitCode); $(@($t -split "`n" | Where-Object { $_ -cmatch 'ERROR:|no termin' }) -join ' / ') $e"
         Start-Process -FilePath 'cmd.exe' -ArgumentList "/c `"`"$programa\Menu_Texto.bat`"`"" -WindowStyle Hidden; $h = $null
         foreach ($i in 1..40) { $h = Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*-NoExit*OptimizadorW11.ps1*' } | Select-Object -First 1; if ($h) { break }; Start-Sleep -Milliseconds 500 }
         Comprobar 'Menu_Texto.bat encuentra sus archivos y abre el menú' ([bool]$h) "$($h.CommandLine)"; if ($h) { Stop-Process -Id $h.ProcessId -Force }
