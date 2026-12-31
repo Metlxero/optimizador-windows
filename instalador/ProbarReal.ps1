@@ -1,6 +1,6 @@
 ﻿# Instala el programa y usa cada botón EN MODO REAL. Cambia ajustes, borra temporales y quita apps:
 # solo se ejecuta en los equipos desechables de GitHub.
-param([Parameter(Mandatory = $true)][string]$Exe, [Parameter(Mandatory = $true)][ValidateSet('botones', 'pulso', 'reparar')][string]$Parte)
+param([Parameter(Mandatory = $true)][string]$Exe, [Parameter(Mandatory = $true)][ValidateSet('botones', 'pulso', 'menu', 'reparar')][string]$Parte)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Esta prueba cambia Windows de verdad: solo se ejecuta en los equipos desechables de GitHub.' }
 $script:fallosReal = 0; $script:Preguntas = @()
@@ -142,6 +142,22 @@ if ($Parte -eq 'botones') {
         Empezar-Accion $todas['Limpiar-Temporales']; [void](& $mueve); $pregunta = $UI.PTipo; Contestar $true; [void](& $mueve)
         Comprobar 'Limpiar temporales: borra el viejo y respeta el reciente' ($pregunta -eq 'sino' -and -not (Test-Path -LiteralPath $viejo) -and (Test-Path -LiteralPath $nuevo)) "$env:TEMP $($UI.Situacion) $($UI.Log.Text)"
     }
+    Probar 'Limpiar caché' {
+        $l = $env:LOCALAPPDATA; $explorador = "$l\Microsoft\Windows\Explorer"
+        $si = @("$explorador\thumbcache_prueba.db", "$l\D3DSCache\prueba\a [1].bin", "$l\Microsoft\Windows\WER\ReportArchive\prueba\Report.wer", "$env:ProgramData\Microsoft\Windows\WER\ReportQueue\prueba\Report.wer")
+        $no = @("$explorador\iconcache_prueba.db", "$l\Microsoft\Edge\User Data\Default\Cache\prueba.bin", "$l\Google\Chrome\User Data\Default\Cache\prueba.bin", "$l\Microsoft\Windows\INetCache\prueba.bin", "$env:SystemRoot\SoftwareDistribution\Download\prueba.bin", "$env:SystemRoot\Prefetch\prueba.pf")
+        foreach ($f in $si + $no) { New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($f)) -Force | Out-Null; [IO.File]::WriteAllBytes($f, (New-Object byte[] 300000)) }
+        $enUso = "$explorador\thumbcache_enuso.db"; $a = [IO.File]::Open($enUso, 'Create', 'ReadWrite', 'Read')
+        try {
+            Empezar-Accion $todas['Limpiar-Cache']; [void](& $mueve); $lista = @($UI.Lista.Items | ForEach-Object { "$_" }); $intactos = @($si | Where-Object { Test-Path -LiteralPath $_ }).Count; $marcadas = $UI.Lista.CheckedItems.Count
+            Comprobar 'Limpiar caché: enseña la lista sin borrar ni marcar nada' ($lista.Count -eq 4 -and $intactos -eq 4 -and $marcadas -eq 0) "$marcadas marcadas; $($lista -join '; ')"
+            [void](& $marca '.'); Contestar $true; [void](& $mueve)
+        } finally { $a.Close() }
+        $pendiente = @((Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager').PendingFileRenameOperations) -join '|'
+        Comprobar 'Limpiar caché: vacía lo marcado, y sus carpetas' ((& $bien) -and -not @($si | Where-Object { Test-Path -LiteralPath $_ }).Count -and -not (Test-Path -LiteralPath "$l\D3DSCache\prueba")) "$($UI.Situacion) $($UI.Log.Text)"
+        Comprobar 'Limpiar caché: lo que está en uso queda para el reinicio' ((Test-Path -LiteralPath $enUso) -and $pendiente -like "*$enUso*" -and $UI.Log.Text -match 'al reiniciar')
+        Comprobar 'Limpiar caché: no toca navegadores, Windows Update, iconos ni Prefetch' (@($no | Where-Object { Test-Path -LiteralPath $_ }).Count -eq $no.Count -and $pendiente -notmatch 'iconcache|Edge|Chrome|SoftwareDistribution|Prefetch') "$(@($no | Where-Object { -not (Test-Path -LiteralPath $_) }) -join '; ')"
+    }
     Probar 'Quitar apps' {
         Empezar-Accion $todas['Quitar-Apps']; [void](& $mueve)
         if ($UI.PTipo -eq 'lista') { $q = "$($UI.Lista.Items[0])"; [void](& $marca ('^' + [regex]::Escape($q) + '$')); Contestar $true; [void](& $mueve); Comprobar 'Quitar apps: quita la marcada' ((& $bien) -and $UI.Log.Text -match 'HECHO') "$q $($UI.Log.Text)" }
@@ -185,19 +201,22 @@ if ($Parte -eq 'botones') {
     Comprobar 'La ventana no dio ningún error interno' (-not $UI.UltimoError) $UI.UltimoError
 }
 
-if ($Parte -eq 'reparar') {
+if ($Parte -eq 'menu') {
     Probar 'Menú de texto' {
         # Recorre todas las opciones en simulación, con el teclado escrito de antemano.
-        $teclas = @(); foreach ($o in 1..12) { $teclas += "$o", '' }; $teclas += '0', '', ''
+        $teclas = @(); foreach ($o in @(1..12) + 14) { $teclas += "$o", '' }; $teclas += '0', '', ''
         Set-Content -LiteralPath "$zona\teclas.txt" -Value $teclas -Encoding ASCII
         $m = Start-Process -FilePath 'powershell.exe' -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$programa\OptimizadorW11.ps1`"" -RedirectStandardInput "$zona\teclas.txt" -RedirectStandardOutput "$zona\menu.txt" -RedirectStandardError "$zona\menu_error.txt" -PassThru -WindowStyle Hidden
         [void]$m.Handle; $fin = $m.WaitForExit(240000); if (-not $fin) { $m.Kill() }
         $t = [IO.File]::ReadAllText("$zona\menu.txt", [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage)); $e = "$(Get-Content -LiteralPath "$zona\menu_error.txt" -Raw)"
-        Comprobar 'Menú de texto: las 12 opciones funcionan en simulación' ($fin -and $m.ExitCode -eq 0 -and $t -cnotmatch 'ERROR:|no termin' -and $t -match 'IMPACTO' -and ([regex]::Matches($t, 'SIMULACI')).Count -ge 12) "código $($m.ExitCode); $(@($t -split "`n" | Where-Object { $_ -cmatch 'ERROR:|no termin' }) -join ' / ') $e"
+        Comprobar 'Menú de texto: las 13 opciones funcionan en simulación' ($fin -and $m.ExitCode -eq 0 -and $t -cnotmatch 'ERROR:|no termin' -and $t -match 'IMPACTO' -and ([regex]::Matches($t, 'SIMULACI')).Count -ge 13 -and $t -match 'miniaturas') "código $($m.ExitCode); $(@($t -split "`n" | Where-Object { $_ -cmatch 'ERROR:|no termin' }) -join ' / ') $e"
         Start-Process -FilePath 'cmd.exe' -ArgumentList "/c `"`"$programa\Menu_Texto.bat`"`"" -WindowStyle Hidden; $h = $null
         foreach ($i in 1..40) { $h = Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*-NoExit*OptimizadorW11.ps1*' } | Select-Object -First 1; if ($h) { break }; Start-Sleep -Milliseconds 500 }
         Comprobar 'Menu_Texto.bat encuentra sus archivos y abre el menú' ([bool]$h) "$($h.CommandLine)"; if ($h) { Stop-Process -Id $h.ProcessId -Force }
     }
+}
+
+if ($Parte -eq 'reparar') {
     Probar 'Reparar Windows' {
         Empezar-Accion $todas['Reparar-Windows']; [void](& $mueve); $pregunta = $UI.PTipo; Contestar $true; $fin = & $mueve 1500
         Comprobar 'Reparar Windows: DISM y SFC terminan y se lee su mensaje' ($pregunta -eq 'sino' -and $fin -and -not $UI.Trabajo -and $UI.Log.Text -match 'DISM (terminó|falló)' -and $UI.Log.Text -match 'SFC terminó') "$($UI.Situacion) $($UI.Log.Text)"

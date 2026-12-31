@@ -394,6 +394,19 @@ function Get-TemporalesViejos($Raiz, $Limite) {
     }
 }
 
+function Borrar-Archivos($Archivos) {
+    $r = @{ Borrados = 0; Bytes = [int64]0; Quedan = @() }
+    foreach ($a in $Archivos) {
+        $peso = $a.Length
+        try {
+            Remove-Item -LiteralPath $a.FullName -Force
+            $r.Bytes += $peso
+            $r.Borrados++
+        } catch { $r.Quedan += $a }
+    }
+    return $r
+}
+
 function Limpiar-Temporales {
     $limite = (Get-Date).AddDays(-2)
     $archivos = @()
@@ -409,21 +422,70 @@ function Limpiar-Temporales {
     if ($Simular) { Simulado $texto; return }
     if (-not (Confirmar "¿${texto}? No se pueden recuperar")) { return }
     Guardar-Antes
-    $bytes = 0; $borrados = 0; $fallidos = 0
-    foreach ($a in $archivos) {
-        $peso = $a.Length
-        try {
-            Remove-Item -LiteralPath $a.FullName -Force
-            $bytes += $peso
-            $borrados++
-        } catch { $fallidos++ }
-    }
-    $resumen = "Temporales: {0} borrados, {1:N1} MB liberados" -f $borrados, ($bytes / 1MB)
-    if ($borrados -gt 0) { Hecho $resumen } else { Fallo $resumen }
+    $r = Borrar-Archivos $archivos
+    $fallidos = $r.Quedan.Count
+    $resumen = "Temporales: {0} borrados, {1:N1} MB liberados" -f $r.Borrados, ($r.Bytes / 1MB)
+    if ($r.Borrados -gt 0) { Hecho $resumen } else { Fallo $resumen }
     if ($fallidos -gt 0) {
         Write-Host "  $fallidos archivos NO se borraron (normalmente porque están en uso)." -ForegroundColor Yellow
         Anotar 'AVISO' "$fallidos temporales no se pudieron borrar"
     }
+}
+
+# --------------------------------------------------------- 14. Caché de Windows
+
+function Get-CachesWindows {
+    # Solo cachés que Windows vuelve a crear. Fuera a propósito: Windows Update, controladores, navegadores,
+    # iconos (pueden quedar en blanco) y Prefetch (vaciarlo hace más lento el arranque de los programas).
+    $local = $env:LOCALAPPDATA; $comun = $env:ProgramData
+    if (-not $local -or -not $comun) { throw 'Windows no dice dónde están sus carpetas de datos.' }
+    @{ Nombre = 'las miniaturas de fotos y videos'; Rutas = @("$local\Microsoft\Windows\Explorer"); Patron = '^thumbcache_.+\.db$'; AlReiniciar = $true; Nota = 'se crean solas al abrir carpetas' }
+    @{ Nombre = 'la caché de gráficos DirectX'; Rutas = @("$local\D3DSCache"); Patron = '.'; AlReiniciar = $false; Nota = 'se crea sola al abrir juegos y programas' }
+    @{ Nombre = 'los informes de errores guardados'; Patron = '.'; AlReiniciar = $false; Nota = 'no los marques si estás investigando un fallo'
+        Rutas = @("$local\Microsoft\Windows\WER\ReportArchive", "$local\Microsoft\Windows\WER\ReportQueue", "$comun\Microsoft\Windows\WER\ReportArchive", "$comun\Microsoft\Windows\WER\ReportQueue") }
+}
+
+function Borrar-AlReiniciar($Ruta) {
+    # Windows guarda la orden y borra el archivo en el próximo arranque.
+    if (-not ('Opt.Mover' -as [type])) {
+        Add-Type -Namespace Opt -Name Mover -MemberDefinition @'
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+public static extern bool MoveFileExW(string origen, IntPtr destino, uint modo);
+'@
+    }
+    return [Opt.Mover]::MoveFileExW($Ruta, [IntPtr]::Zero, 4)
+}
+
+function Limpiar-Cache {
+    Write-Host 'Vacía cachés que Windows vuelve a crear solo. No toca los navegadores, Windows Update ni tus archivos.'
+    Write-Host 'Libera espacio y arregla miniaturas estropeadas; no hace el equipo más rápido. Lo que vacíes puede tardar más la primera vez.'
+    if ($OtraCuenta) { Fallo 'El programa se abrió con otra cuenta; vaciaría la caché equivocada.'; return }
+    foreach ($c in @(Get-CachesWindows)) {
+        $archivos = @(foreach ($ruta in $c.Rutas) {
+            if (Test-Path -LiteralPath $ruta) { Get-TemporalesViejos $ruta ([datetime]::MaxValue) | Where-Object { $_.Name -match $c.Patron } }
+        })
+        if ($archivos.Count -eq 0) { Write-Host "  No hay nada que vaciar en $($c.Nombre)."; continue }
+        $mb = [math]::Ceiling(($archivos | Measure-Object Length -Sum).Sum / 1MB)
+        if ($Simular) { Simulado "Vaciaría $($c.Nombre) ($($archivos.Count) archivos, $mb MB)"; continue }
+        if (-not (Confirmar "¿Vaciar $($c.Nombre) ($mb MB, $($c.Nota))?")) { continue }
+        Guardar-Antes
+        $r = Borrar-Archivos $archivos
+        # Las carpetas que se han quedado vacías. Delete no borra ninguna que tenga algo dentro.
+        foreach ($d in @($archivos | ForEach-Object { $_.DirectoryName } | Select-Object -Unique | Where-Object { $c.Rutas -notcontains $_ })) {
+            try { [IO.Directory]::Delete($d) } catch { }
+        }
+        $luego = 0
+        if ($c.AlReiniciar) { foreach ($a in $r.Quedan) { if (Borrar-AlReiniciar $a.FullName) { $luego++ } } }
+        $resumen = "Vaciar $($c.Nombre): {0} borrados, {1:N1} MB liberados" -f $r.Borrados, ($r.Bytes / 1MB)
+        if ($luego -gt 0) { $resumen += "; $luego en uso se borrarán al reiniciar" }
+        if ($r.Borrados + $luego -gt 0) { Hecho $resumen } else { Fallo "$resumen. Están en uso." }
+        $quedan = $r.Quedan.Count - $luego
+        if ($quedan -gt 0) {
+            Write-Host "  $quedan archivos NO se borraron (normalmente porque están en uso)." -ForegroundColor Yellow
+            Anotar 'AVISO' "$quedan archivos de caché no se pudieron borrar"
+        }
+    }
+    if (Quiere '¿Vaciar la caché DNS (direcciones de internet guardadas)?') { [void](Aplicar 'Vaciar la caché DNS' { Clear-DnsClientCache }) }
 }
 
 # --------------------------------------------------------- 5. Apps preinstaladas
@@ -859,6 +921,7 @@ $Menu = @(
     @('OPTIMIZAR', @(
         @('3', 'Programas de inicio', 'y en segundo plano'),
         @('4', 'Limpiar temporales', 'solo los de más de 2 días'),
+        @('14', 'Limpiar caché', 'la de Windows, no los navegadores'),
         @('5', 'Quitar apps', 'las que vienen preinstaladas'),
         @('6', 'Reducir efectos', 'animaciones y transparencias'),
         @('7', 'Quitar extras', 'sugerencias, widgets y resultados web'),
@@ -902,7 +965,7 @@ function Mostrar-Menu {
 # La consola normal tiene 30 líneas y el menú ocupa algunas más: se agranda si cabe en la pantalla.
 try {
     $consola = $Host.UI.RawUI
-    $alto = [Math]::Min(38, $consola.MaxPhysicalWindowSize.Height)
+    $alto = [Math]::Min(39, $consola.MaxPhysicalWindowSize.Height)
     if ($consola.WindowSize.Height -lt $alto) {
         $medida = $consola.WindowSize; $medida.Height = $alto
         $consola.WindowSize = $medida
@@ -927,6 +990,7 @@ do {
             '11' { Comparar-AntesDespues }
             '12' { Respaldar-Archivos }
             '13' { Abrir-PulsoDisco }
+            '14' { Limpiar-Cache }
             's'  {
                 if (-not $EsAdmin) { Write-Host 'Hace falta abrir el programa como administrador.' }
                 else {

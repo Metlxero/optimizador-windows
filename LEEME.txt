@@ -95,7 +95,7 @@ PUNTO DE RESTAURACIÓN Y RESPALDO NO SON LO MISMO
      las carpetas a mano.
 
 QUÉ NO SE PUEDE DESHACER CON LA OPCIÓN 10
-   - Temporales borrados.
+   - Temporales y caché borrados. Windows vuelve a crear la caché cuando la necesita.
    - Apps quitadas (se reinstalan desde Microsoft Store).
    - Programas cerrados (se vuelven a abrir a mano).
    - TRIM, desfragmentación y reparaciones de DISM/SFC.

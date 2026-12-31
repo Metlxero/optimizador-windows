@@ -29,6 +29,7 @@ $Acciones = [ordered]@{
         @{ Titulo = 'Programas de inicio'; Texto = 'Elige cuáles dejan de arrancar con Windows.'; Tarea = 'Administrar-ProgramasInicio'; Lista = $true },
         @{ Titulo = 'Cerrar programas'; Texto = 'Libera memoria hasta que los vuelvas a abrir.'; Tarea = 'Cerrar-SegundoPlano'; Lista = $true },
         @{ Titulo = 'Limpiar temporales'; Texto = 'Borra solo los que tienen más de 2 días.'; Tarea = 'Limpiar-Temporales' },
+        @{ Titulo = 'Limpiar caché'; Texto = 'La de Windows. No toca los navegadores.'; Tarea = 'Limpiar-Cache'; Lista = $true },
         @{ Titulo = 'Quitar apps'; Texto = 'Apps que Windows trae y quizá no usas.'; Tarea = 'Quitar-Apps'; Lista = $true },
         @{ Titulo = 'Reducir efectos'; Texto = 'Menos animaciones y transparencias.'; Tarea = 'Reducir-Efectos'; Lista = $true },
         @{ Titulo = 'Quitar extras'; Texto = 'Sugerencias, widgets y resultados web.'; Tarea = 'Quitar-Extras'; Lista = $true },
@@ -94,6 +95,8 @@ $Obrero = {
         # Doble seguro: al reunir las preguntas no se puede aplicar nada.
         function Aplicar { throw 'Al preparar la lista no se cambia nada.' }
         function Cerrar-Programa { throw 'Al preparar la lista no se cambia nada.' }
+        function Borrar-Archivos { throw 'Al preparar la lista no se cambia nada.' }
+        function Borrar-AlReiniciar { throw 'Al preparar la lista no se cambia nada.' }
     }
     if ($ObPuente.Previo) { . ([scriptblock]::Create($ObPuente.Previo)) }   # solo lo usan las pruebas
 

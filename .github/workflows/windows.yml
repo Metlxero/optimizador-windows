@@ -1,5 +1,6 @@
 # Cada cambio se compila y se prueba en Windows de verdad. Una etiqueta vX.Y.Z publica esa versión sin repetir
 # las pruebas, pero solo si ese mismo código ya las pasó.
+# Para repetir solo unas partes, el mensaje del cambio las nombra así: [pruebas: botones, menu]
 name: Windows
 on:
   push:
@@ -10,14 +11,34 @@ on:
 permissions:
   contents: read
 jobs:
-  pruebas:
+  elegir:
     if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      partes: ${{ steps.partes.outputs.partes }}
+    steps:
+      - id: partes
+        env:
+          MENSAJE: ${{ github.event.head_commit.message }}
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'FIN'
+          import json, os, re
+          todas = ['instalador', 'clonador', 'programa', 'botones', 'pulso', 'menu', 'reparar']
+          m = re.search(r'\[pruebas: ([^\]]+)\]', os.environ.get('MENSAJE') or '')
+          pedidas = [x.strip() for x in m.group(1).split(',')] if m else todas
+          malas = [x for x in pedidas if x not in todas]
+          if malas: raise SystemExit(f'Partes que no existen: {malas}')
+          print('partes=' + json.dumps(pedidas))
+          FIN
+  pruebas:
+    needs: elegir
     name: ${{ matrix.parte }} (${{ matrix.windows }})
     strategy:
       fail-fast: false
       matrix:
         windows: [windows-2022, windows-2025]
-        parte: [instalador, clonador, programa, botones, pulso, reparar]
+        parte: ${{ fromJSON(needs.elegir.outputs.partes) }}
     runs-on: ${{ matrix.windows }}
     timeout-minutes: 45
     defaults:
@@ -32,7 +53,7 @@ jobs:
         if: matrix.parte == 'instalador'
         run: .\instalador\Probar.ps1 -Exe (Resolve-Path .\Instalar_Optimizador.exe).Path
       - name: Usar cada botón del programa instalado, en modo real
-        if: matrix.parte == 'botones' || matrix.parte == 'pulso' || matrix.parte == 'reparar'
+        if: contains(fromJSON('["botones", "pulso", "menu", "reparar"]'), matrix.parte)
         run: .\instalador\ProbarReal.ps1 -Exe (Resolve-Path .\Instalar_Optimizador.exe).Path -Parte ${{ matrix.parte }}
       - name: Probar el clonador con discos virtuales
         if: matrix.parte == 'clonador'
@@ -71,8 +92,10 @@ jobs:
       - name: Comprobar que este código ya pasó las pruebas
         shell: bash
         run: |
-          probado=$(gh run list --workflow windows.yml --branch main --status success --limit 1 --json headSha --jq '.[0].headSha')
-          echo "Último código probado: $probado"
+          read -r id probado < <(gh run list --workflow windows.yml --branch main --status success --limit 1 --json databaseId,headSha --jq '.[0]|"\(.databaseId) \(.headSha)"')
+          partes=$(gh run view "$id" --json jobs --jq '[.jobs[]|select(.conclusion=="success")|.name|select(contains("("))|sub(" \\(.*"; "")]|unique|join(", ")')
+          echo "Último código probado: $probado ($partes)"; [ -n "$partes" ]
+          echo "PARTES=$partes" >> "$GITHUB_ENV"
           git diff --exit-code --stat "$probado" HEAD -- programa instalador LEEME.txt
       - name: Compilar el instalador
         shell: powershell
@@ -85,4 +108,4 @@ jobs:
           huella=$(sha256sum Instalar_Optimizador.exe | cut -d' ' -f1)
           gh release create "$GITHUB_REF_NAME" Instalar_Optimizador.exe --verify-tag --title "Optimizador ${GITHUB_REF_NAME#v}" --notes "Descarga **Instalar_Optimizador.exe** y ábrelo con doble clic.
 
-          Compilado por GitHub. Este código pasó las pruebas en Windows Server 2022 y 2025. SHA-256: \`$huella\`"
+          Compilado por GitHub. Pruebas de esta versión en Windows Server 2022 y 2025: $PARTES. Las demás partes se probaron en versiones anteriores. SHA-256: \`$huella\`"

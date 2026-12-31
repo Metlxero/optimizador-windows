@@ -31,7 +31,7 @@ try {
         $existe = $a.Tarea -eq 'Diagnostico' -or [bool](Select-String -LiteralPath (Join-Path $PSScriptRoot 'OptimizadorW11.ps1') -Pattern "^function $($a.Tarea)\b" -Quiet)
         if (-not $existe) { Comprobar "Existe la función de $($a.Titulo)" $false $a.Tarea }
     }
-    Comprobar 'Hay 14 acciones, todas con su función' (@($Acciones.Values | ForEach-Object { $_ }).Count -eq 14)
+    Comprobar 'Hay 15 acciones, todas con su función' (@($Acciones.Values | ForEach-Object { $_ }).Count -eq 15)
     Comprobar 'Las preguntas se leen bien como casillas' ((Texto-Casilla '¿Quitar Mapas?') -ceq 'Quitar Mapas' -and (Texto-Casilla "¿Que 'X' deje de arrancar con Windows?") -ceq "Que 'X' deje de arrancar con Windows" -and (Texto-Casilla '¿Grabar? (di n si juegas)') -ceq 'Grabar (no lo marques si juegas)')
 
     # "$texto?" busca una variable llamada "texto?" y deja la pregunta vacía: hay que escribir "${texto}?".

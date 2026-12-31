@@ -82,7 +82,7 @@ if ($sintaxisBien) {
         (Get-Item -LiteralPath $centinela).CreationTime = (Get-Date).AddDays(-3)
         (Get-Item -LiteralPath $centinela).LastWriteTime = (Get-Date).AddDays(-3)
         $antesFoto = @(Foto) -join "`n"
-        foreach ($funcion in 'Crear-PuntoRestauracion', 'Administrar-Inicio', 'Limpiar-Temporales', 'Quitar-Apps',
+        foreach ($funcion in 'Crear-PuntoRestauracion', 'Administrar-Inicio', 'Limpiar-Temporales', 'Limpiar-Cache', 'Quitar-Apps',
                              'Reducir-Efectos', 'Quitar-Extras', 'Optimizar-Disco', 'Reparar-Windows', 'Deshacer-Cambios', 'Respaldar-Archivos') {
             try { & $funcion | Out-Host; Comprobar "Simulación de $funcion" $true }
             catch { Comprobar "Simulación de $funcion" $false $_.Exception.Message }
@@ -141,6 +141,25 @@ if ($sintaxisBien) {
         Comprobar 'Borra el archivo de más de 2 días' (-not (Test-Path -LiteralPath $viejo))
         Comprobar 'Conserva el archivo reciente' (Test-Path -LiteralPath $nuevo)
         Comprobar 'No entra en enlaces a otras carpetas' (Test-Path -LiteralPath $ajeno)
+        # ------------------------------------------------- Caché (en una carpeta de prueba)
+        Titulo 'Vaciado de la caché de Windows (en una carpeta de prueba)'
+        $reales = @(Get-CachesWindows | ForEach-Object { $_.Rutas })
+        Comprobar 'Solo mira carpetas de caché de Windows' ($reales.Count -eq 6 -and -not @($reales | Where-Object { $_ -notmatch '\\(Microsoft\\Windows\\(Explorer|WER\\Report(Archive|Queue))|D3DSCache)$' }).Count) ($reales -join '; ')
+        $cache = Join-Path $trabajo 'cache'; New-Item -ItemType Directory -Path "$cache\mini", "$cache\graficos\juego", "$cache\graficos\mezcla" -Force | Out-Null
+        foreach ($f in 'mini\thumbcache_96.db', 'mini\thumbcache_usada.db', 'mini\iconcache_16.db', 'graficos\juego\a [1].bin', 'graficos\mezcla\b.bin') { Set-Content -LiteralPath "$cache\$f" -Value 'x' }
+        New-Item -ItemType Junction -Path "$cache\graficos\enlace" -Target $fuera | Out-Null
+        function Get-CachesWindows {
+            @{ Nombre = 'las miniaturas de prueba'; Rutas = @("$cache\mini"); Patron = '^thumbcache_.+\.db$'; AlReiniciar = $true; Nota = 'x' }
+            @{ Nombre = 'los gráficos de prueba'; Rutas = @("$cache\graficos", "$cache\no existe"); Patron = '.'; AlReiniciar = $false; Nota = 'x' }
+        }
+        $pedidos = @(); function Borrar-AlReiniciar($Ruta) { $script:pedidos += $Ruta; return $true }   # aquí no se programa nada de verdad
+        $script:pedidos = @(); function Clear-DnsClientCache { }
+        $abierto = [IO.File]::Open("$cache\mini\thumbcache_usada.db", 'Open', 'Read', 'Read')
+        try { Limpiar-Cache | Out-Host } finally { $abierto.Close() }
+        Comprobar 'Vacía las miniaturas y respeta los iconos' (-not (Test-Path -LiteralPath "$cache\mini\thumbcache_96.db") -and (Test-Path -LiteralPath "$cache\mini\iconcache_16.db"))
+        Comprobar 'Lo que está en uso queda para el reinicio, y nada más' ($script:pedidos.Count -eq 1 -and $script:pedidos[0] -like '*thumbcache_usada.db') ($script:pedidos -join '; ')
+        Comprobar 'Vacía los gráficos y sus carpetas, sin entrar en enlaces' (-not (Test-Path -LiteralPath "$cache\graficos\juego") -and (Test-Path -LiteralPath "$cache\graficos") -and (Test-Path -LiteralPath $ajeno))
+        [System.IO.Directory]::Delete("$cache\graficos\enlace")
         # --------------------------------------------- Respaldo (en carpetas de prueba)
         Titulo 'Respaldo de archivos (en una carpeta de prueba)'
         $copias = Join-Path $trabajo 'destino con espacios'

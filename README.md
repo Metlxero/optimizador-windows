@@ -11,13 +11,13 @@ Diagnóstico, limpieza, ajustes y salud de los discos, con ventana en español. 
 > **Windows puede avisar de que no conoce el programa**, porque no lleva una firma digital de pago. Continúa solo si lo
 > descargaste de esta página: **Más información** > **Ejecutar de todas formas**. Cada versión indica su huella SHA-256.
 
-> **Qué está probado:** GitHub prueba cada cambio en Windows Server 2022 y 2025, y solo publica una versión si ese código
-> pasó todas las pruebas. No se ha comprobado en un equipo real que un disco clonado arranque.
+> **Qué está probado:** GitHub prueba cada cambio en Windows Server 2022 y 2025, y solo publica una versión si las partes
+> afectadas pasaron sus pruebas; cada versión dice cuáles fueron. No se ha comprobado en un equipo real que un disco clonado arranque.
 
 ## Qué hace
 
 Diagnóstico, punto de restauración, programas de inicio y en segundo plano, limpieza de
-temporales, apps preinstaladas, efectos visuales, sugerencias y widgets, optimización del
+temporales y de la caché de Windows (no la de los navegadores), apps preinstaladas, efectos visuales, sugerencias y widgets, optimización del
 disco, reparación con DISM y SFC, deshacer ajustes, comparación antes y después, y
 respaldo de tus archivos en otro disco.
 
