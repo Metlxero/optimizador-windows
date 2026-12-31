@@ -31,11 +31,25 @@ Copia la carpeta entera al PC (por ejemplo al Escritorio). Si la descargaste en 
 
 PULSO DE DISCO (OPCIÓN 13)
    Se abre en otra ventana. Se puede usar también en simulación, menos la prueba
-   de velocidad.
+   de velocidad, la copia, el clonado y crear particiones.
    - Salud: BUENO, PRECAUCIÓN, MALO o NO DISPONIBLE, y por qué. El disco solo se
      consulta: nunca se escribe en él para saber su estado.
      "No disponible" significa que el disco o su controlador no dan ese dato. Es
      habitual en discos USB. No quiere decir que esté mal ni que esté bien.
+   - Riesgos: qué puede pasar con el disco, de más a menos grave, y qué hacer.
+     "Sin datos" no significa que no haya riesgo.
+   - Superficie: lee el disco y dibuja un mapa con las zonas ilegibles, inestables
+     y lentas, y qué archivo está en cada zona ilegible. Solo lee; no repara. La
+     rápida mira una muestra; la completa lee todo el disco. Necesita administrador.
+   - Características: conexión, formato, TRIM, caché, sectores y más.
+   - Particiones: tamaños exactos, y crear una partición del tamaño que pidas. Solo
+     usa espacio sin asignar: no reduce, no borra y no formatea las que ya tienes.
+   - Clonar: ver el apartado siguiente.
+   - Copia: guarda una imagen completa del disco en otro disco NTFS, sin borrar lo
+     que tenga. Usa wbadmin, de Windows. NO arranca al enchufarlo (para eso es Clonar):
+     para usarla hay que restaurarla, y restaurar SÍ borra el disco donde se hace.
+     Microsoft no aclara en su guía si funciona en Windows 10 y 11: pruébala antes
+     de confiar en ella.
    - S.M.A.R.T.: la tabla del fabricante. Elige una fila para ver qué significa.
    - Velocidad: escribe un archivo temporal propio, avisa antes y lo borra al final,
      también si cancelas. Si se va la luz, lo borra la próxima vez que lo abras.
@@ -44,6 +58,26 @@ PULSO DE DISCO (OPCIÓN 13)
    - Historial: gráficas y límites para los avisos. Solo avisa con la ventana abierta.
    - Guardar informe: página web o texto, sin número de serie.
    Un disco puede fallar sin avisar. Que diga BUENO no sustituye a una copia.
+
+CLONAR WINDOWS A OTRO DISCO
+   BORRA POR COMPLETO EL DISCO NUEVO. No se puede deshacer. El original no se borra.
+   0. Antes de la primera vez: doble clic en Pruebas_Clonador.bat. Clona entre dos
+      discos virtuales (archivos), sin tocar tus discos. Necesita 4 GB libres. Si
+      sale alguna FALLA, no clones y envía pruebas_clonador.txt.
+   1. Respalda tus archivos (opción 12). Conecta el disco nuevo y el cargador.
+   2. En modo real: Pulso de Disco > Clonar. Elige el disco nuevo y el formato.
+      MBR: equipos con BIOS, como muchos de 2011.   GPT: equipos con UEFI.
+      La ventana dice cómo ha arrancado tu equipo y cuál conviene.
+   3. Lee el resumen y escribe la frase que pide. Si no coincide, no borra nada.
+   4. Al acabar, apaga y deja conectado SOLO el disco nuevo. Comprueba que arranca.
+      No borres el original hasta verlo funcionar.
+   - El disco nuevo tiene que ser igual o mayor. Si falta espacio, lo dice antes.
+   - No clona discos con BitLocker. Las unidades que no sean NTFS no se copian, y
+     lo avisa antes de empezar.
+   - Clona el disco de Windows, no otros discos.
+   - En otro equipo distinto puede no arrancar o pedir controladores y activación.
+   - Las opciones de recuperación de Windows pueden quedar desactivadas en el clon.
+   - Si se corta la luz o lo paras, el disco nuevo no sirve: vuelve a clonar encima.
 
 PUNTO DE RESTAURACIÓN Y RESPALDO NO SON LO MISMO
    - El punto de restauración (2) guarda el estado de Windows, NO tus archivos,
@@ -62,6 +96,7 @@ QUÉ NO SE PUEDE DESHACER CON LA OPCIÓN 10
    - Programas cerrados (se vuelven a abrir a mano).
    - TRIM, desfragmentación y reparaciones de DISM/SFC.
    - La protección del sistema activada al crear el punto de restauración.
+   - Lo que hubiera en el disco nuevo al clonar (Pulso de Disco > Clonar).
 
 QUÉ HAY QUE PROBAR A MANO, COMO ADMINISTRADOR
    Opción 2: debe decir "creado y comprobado". Confírmalo pulsando Windows+R,
@@ -72,7 +107,9 @@ QUÉ HAY QUE PROBAR A MANO, COMO ADMINISTRADOR
    Opción 8: debe decir SSD y ejecutar TRIM sin errores.
    Opción 13: abre Pulso de Disco, compara el modelo y mira que haya temperatura u
              horas. En modo real, haz una prueba de velocidad de 64 MiB y comprueba
-             que al final dice que el archivo temporal se borró.
+             que al final dice que el archivo temporal se borró. Haz también una
+             revisión rápida en Superficie y compara Particiones con lo que dice
+             el Administrador de discos de Windows.
    Opción 9: DISM y SFC deben terminar sin mensaje de ERROR.
 
 DÓNDE QUEDAN LOS DATOS

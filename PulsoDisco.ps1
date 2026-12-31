@@ -1,6 +1,8 @@
 ﻿# Pulso de Disco: salud y velocidad de los discos, para Windows 10 y Windows 11.
-# La salud se consulta en SOLO LECTURA: el disco nunca se abre con permiso de escritura.
+# La salud y la superficie son de SOLO LECTURA: el disco nunca se abre con permiso de escritura.
 # La prueba de velocidad escribe solo en un archivo temporal propio, que se borra al terminar.
+# La copia del disco crea una carpeta nueva en otro disco y se niega a empezar si ya hay una imagen.
+# Clonar y crear particiones sí cambian discos: están en Clonador.ps1 y piden confirmación.
 # No instala ni descarga nada.
 #Requires -Version 5.1
 param([switch]$SoloFunciones, [switch]$SinVelocidad)
@@ -14,6 +16,7 @@ $PulsoRegistro  = Join-Path $PulsoCarpeta 'registro.log'
 $PulsoPatron    = '^PulsoDisco_prueba_[0-9a-f]{32}\.tmp$'
 $PulsoTitulo    = 'Pulso de Disco'
 $ND = 'no disponible'
+. (Join-Path $PSScriptRoot 'Clonador.ps1')
 
 # --------------------------------------------------- Código nativo (C# de .NET)
 
@@ -61,23 +64,33 @@ namespace PulsoDisco
 
     public static class Consulta
     {
-        // Pide al controlador de Windows la página de salud NVMe (02h). El disco se abre con
-        // acceso 0 (ni lectura ni escritura de datos): solo se pueden hacer consultas.
-        public static byte[] SaludNvme(int numero)
+        // El disco se abre con acceso 0 (ni lectura ni escritura de datos): solo se pueden hacer consultas.
+        static SafeFileHandle Abrir(int numero)
         {
-            using (SafeFileHandle h = Api.CreateFileW(@"\\.\PhysicalDrive" + numero, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
+            SafeFileHandle h = Api.CreateFileW(@"\\.\PhysicalDrive" + numero, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+            if (h.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+            return h;
+        }
+
+        public static byte[] SaludNvme(int numero) { return Protocolo(numero, 3, 2, 2, 512); }        // página 02h: salud
+        public static byte[] IdentificarNvme(int numero) { return Protocolo(numero, 3, 1, 1, 4096); } // ficha del controlador
+        public static byte[] IdentificarAta(int numero) { return Protocolo(numero, 2, 1, 0, 512); }   // IDENTIFY DEVICE
+
+        // Pide a Windows que consulte al disco (IOCTL_STORAGE_QUERY_PROPERTY con datos del protocolo).
+        static byte[] Protocolo(int numero, int protocolo, int dato, int valor, int largo)
+        {
+            using (SafeFileHandle h = Abrir(numero))
             {
-                if (h.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
                 int ultimo = 0;
                 foreach (int propiedad in new int[] { 50, 49 })      // dispositivo, adaptador
                 {
-                    byte[] b = new byte[8 + 40 + 512];
+                    byte[] b = new byte[8 + 40 + largo];
                     Poner(b, 0, propiedad);
-                    Poner(b, 8, 3);                                  // ProtocolTypeNvme
-                    Poner(b, 12, 2);                                 // NVMeDataTypeLogPage
-                    Poner(b, 16, 2);                                 // página 02h: salud
+                    Poner(b, 8, protocolo);
+                    Poner(b, 12, dato);
+                    Poner(b, 16, valor);
                     Poner(b, 24, 40);                                // ProtocolDataOffset
-                    Poner(b, 28, 512);                               // ProtocolDataLength
+                    Poner(b, 28, largo);                             // ProtocolDataLength
                     byte[] s = new byte[b.Length];
                     int n;
                     if (!Api.DeviceIoControl(h, 0x002D1400, b, b.Length, s, s.Length, out n, IntPtr.Zero))
@@ -86,19 +99,206 @@ namespace PulsoDisco
                         continue;
                     }
                     int inicio = 8 + BitConverter.ToInt32(s, 24);
-                    if (BitConverter.ToInt32(s, 28) < 512 || inicio < 48 || inicio + 512 > n) continue;
-                    byte[] datos = new byte[512];
-                    Array.Copy(s, inicio, datos, 0, 512);
+                    if (BitConverter.ToInt32(s, 28) < largo || inicio < 48 || inicio + largo > n) continue;
+                    byte[] datos = new byte[largo];
+                    Array.Copy(s, inicio, datos, 0, largo);
                     return datos;
                 }
                 if (ultimo != 0) throw new Win32Exception(ultimo);
-                throw new InvalidDataException("La respuesta NVMe llegó incompleta.");
+                throw new InvalidDataException("La respuesta del disco llegó incompleta.");
+            }
+        }
+
+        // Propiedades que Windows ya conoce del disco: 4 caché, 6 sectores, 7 cabezal, 8 TRIM.
+        public static byte[] Propiedad(int numero, int propiedad)
+        {
+            using (SafeFileHandle h = Abrir(numero))
+            {
+                byte[] b = new byte[12];
+                Poner(b, 0, propiedad);
+                byte[] s = new byte[64];
+                int n;
+                if (!Api.DeviceIoControl(h, 0x002D1400, b, b.Length, s, s.Length, out n, IntPtr.Zero)) throw new Win32Exception(Marshal.GetLastWin32Error());
+                byte[] datos = new byte[n];
+                Array.Copy(s, datos, n);
+                return datos;
             }
         }
 
         private static void Poner(byte[] b, int donde, int valor)
         {
             Array.Copy(BitConverter.GetBytes(valor), 0, b, donde, 4);
+        }
+    }
+
+    public class Zona
+    {
+        public long Desde;       // posición en el disco, en bytes
+        public long Bytes;
+        public int Clase;        // 2 lenta, 3 muy lenta o inestable, 4 ilegible
+        public double Ms;
+        public bool Exacta;      // falso: se conoce el bloque, no el sector
+    }
+
+    // Devuelve 0 si la lectura fue bien, o el código de error de Windows.
+    public delegate int Lectora(long posicion, int bytes);
+
+    // Lee la superficie del disco. El disco se abre SOLO para leer: aquí no hay ninguna función que escriba en él.
+    public class Escaner
+    {
+        public const int BLOQUE = 1048576;
+        public const int MAX_ZONAS = 100;
+        const uint LEER = 0x80000000;
+        readonly object cierre = new object();
+        readonly int numero; readonly bool completa; readonly int celdas;
+        readonly List<Zona> zonas = new List<Zona>();
+        Lectora lector; SafeFileHandle disco; IntPtr bufer = IntPtr.Zero;
+        long tamano; int sector = 512; byte[] mapa = new byte[0];
+        volatile bool cancelar; volatile string estado = "nuevo"; volatile string error = "";
+        long hechos, total, bien, lentos, inestables, ilegibles; double segundos, peor;
+
+        public Escaner(int numero, bool completa, int celdas) { this.numero = numero; this.completa = completa; this.celdas = celdas; }
+        public Escaner(Lectora lector, long tamano, bool completa, int celdas) { this.lector = lector; this.tamano = tamano; this.completa = completa; this.celdas = celdas; }
+
+        public string Estado { get { return estado; } }
+        public string Error { get { return error; } }
+        public int Sector { get { return sector; } }
+        public long Tamano { get { return tamano; } }
+        public long Hechos { get { return Interlocked.Read(ref hechos); } }
+        public long Total { get { return Interlocked.Read(ref total); } }
+        public long Bien { get { return Interlocked.Read(ref bien); } }
+        public long Lentos { get { return Interlocked.Read(ref lentos); } }
+        public long Inestables { get { return Interlocked.Read(ref inestables); } }
+        public long Ilegibles { get { return Interlocked.Read(ref ilegibles); } }
+        public double PeorMs { get { lock (cierre) return peor; } }
+        public double MBs { get { lock (cierre) return segundos > 0 ? hechos * (double)BLOQUE / 1e6 / segundos : 0; } }
+        public byte[] Mapa { get { lock (cierre) return (byte[])mapa.Clone(); } }
+        public Zona[] Zonas { get { lock (cierre) return zonas.ToArray(); } }
+
+        public void Cancelar() { cancelar = true; }
+        public void Iniciar()
+        {
+            estado = "en curso";
+            Thread t = new Thread(Recorrer);
+            t.IsBackground = true; t.Priority = ThreadPriority.BelowNormal;
+            t.Start();
+        }
+
+        // Errores que significan "esta zona no se puede leer". Cualquier otro detiene la revisión.
+        static bool EsZonaMala(int codigo) { return codigo == 23 || codigo == 27 || codigo == 30 || codigo == 1117; }
+
+        void Abrir()
+        {
+            disco = Api.CreateFileW(@"\\.\PhysicalDrive" + numero, LEER, 3, IntPtr.Zero, 3, 0x20000000, IntPtr.Zero);
+            if (disco.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+            byte[] g = new byte[256];
+            int n;
+            if (!Api.DeviceIoControl(disco, 0x000700A0, null, 0, g, g.Length, out n, IntPtr.Zero)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            sector = BitConverter.ToInt32(g, 20);
+            tamano = BitConverter.ToInt64(g, 24);
+            if (sector < 512 || sector > 65536 || tamano <= 0) throw new InvalidDataException("Windows no informó del tamaño del disco.");
+            bufer = Api.VirtualAlloc(IntPtr.Zero, new UIntPtr((uint)BLOQUE + 4096), 0x3000, 4);
+            if (bufer == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+            lector = LeerDisco;
+        }
+
+        int LeerDisco(long posicion, int bytes)
+        {
+            IntPtr leidos = IntPtr.Add(bufer, BLOQUE);
+            Marshal.WriteInt32(leidos, 0);
+            if (!Api.SetFilePointerEx(disco, posicion, IntPtr.Zero, 0)) return Marshal.GetLastWin32Error();
+            if (!Api.ReadFile(disco, bufer, (uint)bytes, leidos, IntPtr.Zero)) return Marshal.GetLastWin32Error();
+            return Marshal.ReadInt32(leidos) == bytes ? 0 : 38;
+        }
+
+        public void Recorrer()
+        {
+            estado = "en curso";
+            string final = "terminado";
+            try
+            {
+                if (lector == null) Abrir();
+                long bloques = (tamano + BLOQUE - 1) / BLOQUE;
+                long muestras = completa ? bloques : Math.Min(bloques, celdas * 4L);
+                lock (cierre) mapa = new byte[(int)Math.Min(celdas, bloques)];
+                Interlocked.Exchange(ref total, muestras);
+                for (long k = 0; k < muestras; k++)
+                {
+                    if (cancelar) { final = "cancelado"; break; }
+                    long i = completa ? k : (long)((decimal)k * bloques / muestras);
+                    long desde = i * BLOQUE;
+                    int bytes = (int)(Math.Min(BLOQUE, tamano - desde) / sector * sector);
+                    if (bytes > 0) Revisar(desde, bytes, (int)((decimal)i * mapa.Length / bloques));
+                    Interlocked.Increment(ref hechos);
+                    int malas = 0;
+                    lock (cierre) foreach (Zona z in zonas) if (z.Clase == 4) malas++;
+                    if (malas >= MAX_ZONAS) { final = "detenido"; break; }
+                }
+            }
+            catch (Exception e) { error = e.Message; final = "error"; }
+            finally
+            {
+                if (disco != null && !disco.IsInvalid) disco.Close();
+                if (bufer != IntPtr.Zero) { Api.VirtualFree(bufer, UIntPtr.Zero, 0x8000); bufer = IntPtr.Zero; }
+            }
+            estado = final;
+        }
+
+        void Revisar(long desde, int bytes, int celda)
+        {
+            Stopwatch r = Stopwatch.StartNew();
+            int codigo = lector(desde, bytes);
+            double ms = r.Elapsed.TotalMilliseconds;
+            int clase = 1;
+            if (codigo == 0)
+            {
+                if (ms >= 500) clase = 3; else if (ms >= 150) clase = 2;
+                if (clase > 1) Anotar(desde, bytes, clase, ms, true);
+            }
+            else if (EsZonaMala(codigo)) clase = Precisar(desde, bytes, ms);
+            else throw new Win32Exception(codigo);
+            lock (cierre)
+            {
+                segundos += r.Elapsed.TotalSeconds;
+                if (ms > peor) peor = ms;
+                if (mapa[celda] < clase) mapa[celda] = (byte)clase;
+            }
+            if (clase == 1) Interlocked.Increment(ref bien);
+            else if (clase == 2) Interlocked.Increment(ref lentos);
+            else if (clase == 3) Interlocked.Increment(ref inestables);
+            else Interlocked.Increment(ref ilegibles);
+        }
+
+        // Un bloque falló: se lee por trozos de 4 KiB para saber dónde. Como mucho 30 segundos por bloque.
+        int Precisar(long desde, int bytes, double ms)
+        {
+            Stopwatch r = Stopwatch.StartNew();
+            int paso = Math.Max(4096, sector);
+            long inicio = -1; bool alguna = false;
+            for (int d = 0; d < bytes; d += paso)
+            {
+                if (cancelar || r.Elapsed.TotalSeconds > 30)
+                {
+                    long resto = inicio >= 0 ? inicio : desde + d;
+                    Anotar(resto, desde + bytes - resto, 4, ms, false);
+                    return 4;
+                }
+                int codigo = lector(desde + d, Math.Min(paso, bytes - d));
+                if (codigo != 0 && !EsZonaMala(codigo)) throw new Win32Exception(codigo);
+                if (codigo != 0) { alguna = true; if (inicio < 0) inicio = desde + d; }
+                else if (inicio >= 0) { Anotar(inicio, desde + d - inicio, 4, ms, true); inicio = -1; }
+            }
+            if (inicio >= 0) Anotar(inicio, desde + bytes - inicio, 4, ms, true);
+            if (alguna) return 4;
+            Anotar(desde, bytes, 3, ms, false);      // falló y después se dejó leer: zona inestable
+            return 3;
+        }
+
+        void Anotar(long desde, long bytes, int clase, double ms, bool exacta)
+        {
+            Zona z = new Zona();
+            z.Desde = desde; z.Bytes = bytes; z.Clase = clase; z.Ms = ms; z.Exacta = exacta;
+            lock (cierre) { if (clase == 4 || zonas.Count < 400) zonas.Add(z); }
         }
     }
 
@@ -507,7 +707,7 @@ function New-Lectura($C) {
         Letras = @($C.Letras); SaludWindows = "$($C.SaludWindows)"; PrediceFallo = $C.PrediceFallo
         Atributos = @(); EsNvme = $false; Nvme = $null; ConUmbrales = $false
         Temperatura = $null; Horas = $null; Encendidos = $null; Vida = $null
-        Reasignados = $null; Pendientes = $null; NoRecuperables = $null
+        Reasignados = $null; Pendientes = $null; NoRecuperables = $null; Autoprueba = $null; Ficha = $C.Ficha; Eventos = $C.Eventos
         Notas = @($C.Notas | Where-Object { $_ }); Huella = (Get-Huella $modelo $C.Serie $C.Tamano)
     }
     if ($C.Nvme) {
@@ -517,7 +717,7 @@ function New-Lectura($C) {
         $l.Vida = [Math]::Max(0, 100 - $n.Usado); $l.NoRecuperables = $n.ErroresMedios
     } elseif ($C.Smart) {
         $a = @(ConvertFrom-Smart $C.Smart $C.Umbrales $modelo $esSSD)
-        $l.Atributos = $a
+        $l.Atributos = $a; $l.Autoprueba = Get-Autoprueba $C.Smart
         $l.ConUmbrales = @($a | Where-Object { $null -ne $_.Umbral }).Count -gt 0
         $porId = @{}
         foreach ($x in $a) { $porId[$x.Id] = $x }
@@ -567,7 +767,7 @@ function New-Alerta($Nivel, $Titulo, $Explica) { [pscustomobject]@{ Nivel = $Niv
 
 $PulsoCopia = 'Copia ya tus archivos importantes a otro disco ("Respaldar archivos" en el optimizador).'
 
-function Get-EstadoDisco($L, $A) {
+function Get-EstadoDisco($L, $A, $Sup) {
     $al = New-Object System.Collections.Generic.List[object]
     if ($L.PrediceFallo -eq $true) {
         $al.Add((New-Alerta 'Malo' 'El disco avisa de que puede fallar pronto' "El propio disco activó su aviso de fallo. $PulsoCopia Después, cámbialo."))
@@ -615,6 +815,15 @@ function Get-EstadoDisco($L, $A) {
     if ($L.EsSSD) { $limite = $A.TempSSD }
     if ($null -ne $L.Temperatura -and $L.Temperatura -ge $limite) {
         $al.Add((New-Alerta 'Precaución' "Temperatura alta: $($L.Temperatura) °C" "Tu aviso está puesto en $limite °C. Limpia las rejillas y no uses el portátil sobre tela."))
+    }
+
+    if ($L.Autoprueba -and $L.Autoprueba.Fallo) { $al.Add((New-Alerta 'Malo' 'El disco no superó su propia autoprueba' "Resultado: $($L.Autoprueba.Texto). $PulsoCopia")) }
+    if ($L.Eventos) {
+        if ($L.Eventos.Fallo -gt 0) { $al.Add((New-Alerta 'Malo' 'Windows anotó que el disco anuncia un fallo' "Ocurrió $($L.Eventos.Fallo) veces en los últimos 30 días. $PulsoCopia")) }
+        if ($L.Eventos.Danados -gt 0) { $al.Add((New-Alerta 'Precaución' "Windows encontró bloques dañados: $($L.Eventos.Danados)" "Está en el registro de Windows de los últimos 30 días. $PulsoCopia")) }
+    }
+    if ($Sup -and $Sup.Ilegibles -gt 0) {
+        $al.Add((New-Alerta 'Precaución' "Zonas que no se pueden leer: $($Sup.Ilegibles)" "Las encontró la revisión de superficie del $($Sup.Fecha). $PulsoCopia"))
     }
 
     $niveles = @($al | ForEach-Object { $_.Nivel })
@@ -667,6 +876,407 @@ function Unir-Cambios($Evaluacion, $Cambios) {
         $estado = 'Precaución'; $resumen = 'El disco ha empeorado desde la última vez. Asegúrate de tener una copia.'
     }
     return [pscustomobject]@{ Estado = $estado; Resumen = $resumen; Alertas = @($c) + @($Evaluacion.Alertas) }
+}
+
+# ---------------------------------------------------------- Ficha técnica del disco
+
+function ConvertFrom-Identify([byte[]]$B) {
+    # Respuesta IDENTIFY DEVICE de un disco SATA: 256 palabras de 16 bits. Lo que no venga queda vacío.
+    if (-not $B -or $B.Length -lt 512 -or -not @($B | Where-Object { $_ -ne 0 } | Select-Object -First 1).Count) { return $null }
+    $w = { param($n) [int][BitConverter]::ToUInt16($B, 2 * $n) }
+    $gen = @{ 1 = '1,5 Gb/s'; 2 = '3 Gb/s'; 3 = '6 Gb/s' }
+    $r = @{ Maxima = $null; Actual = $null; GenMaxima = 0; GenActual = 0; Rpm = $null; Formato = $null; Trim = $null; Smart = $null; Cola = $null; Norma = $null; Bloqueo = $null }
+    $cap = & $w 76
+    if ($cap -ne 0 -and $cap -ne 0xFFFF) {
+        foreach ($g in 1, 2, 3) { if ($cap -band (1 -shl $g)) { $r.GenMaxima = $g; $r.Maxima = $gen[$g] } }
+        $r.GenActual = ((& $w 77) -shr 1) -band 7
+        if ($gen.ContainsKey($r.GenActual)) { $r.Actual = $gen[$r.GenActual] } else { $r.GenActual = 0 }
+        if ($cap -band 0x100) { $r.Cola = ((& $w 75) -band 31) + 1 }
+    }
+    $giro = & $w 217
+    if ($giro -ge 0x401 -and $giro -lt 0xFFFF) { $r.Rpm = $giro }
+    $formas = @{ 1 = '5,25 pulgadas'; 2 = '3,5 pulgadas'; 3 = '2,5 pulgadas'; 4 = '1,8 pulgadas'; 5 = 'menos de 1,8 pulgadas'; 6 = 'mSATA'; 7 = 'M.2' }
+    $forma = (& $w 168) -band 15
+    if ($formas.ContainsKey($forma)) { $r.Formato = $formas[$forma] }
+    $r.Trim = ((& $w 169) -band 1) -eq 1
+    if ((& $w 82) -band 1) { $r.Smart = 'apagado'; if ((& $w 85) -band 1) { $r.Smart = 'encendido' } }
+    $normas = @{ 8 = 'ATA8-ACS'; 9 = 'ACS-2'; 10 = 'ACS-3'; 11 = 'ACS-4'; 12 = 'ACS-5' }
+    $v = & $w 80
+    if ($v -ne 0xFFFF) { foreach ($n in 8..12) { if ($v -band (1 -shl $n)) { $r.Norma = $normas[$n] } } }
+    $seg = & $w 128
+    if ($seg -band 1) {
+        $r.Bloqueo = 'sin contraseña'
+        if ($seg -band 2) { $r.Bloqueo = 'con contraseña de disco' }
+        if ($seg -band 4) { $r.Bloqueo += ', bloqueado ahora' }
+    }
+    return $r
+}
+
+function ConvertFrom-IdentifyNvme([byte[]]$B) {
+    if (-not $B -or $B.Length -lt 4096) { return $null }
+    $r = @{ Version = $null; Aviso = $null; Critica = $null }
+    $v = [BitConverter]::ToUInt32($B, 80)
+    if ($v -ne 0) { $r.Version = '{0}.{1}' -f ($v -shr 16), (($v -shr 8) -band 255) }
+    foreach ($x in @(@('Aviso', 266), @('Critica', 268))) {
+        $k = [int][BitConverter]::ToUInt16($B, $x[1])
+        if ($k -ge 300 -and $k -le 420) { $r[$x[0]] = $k - 273 }
+    }
+    return $r
+}
+
+function Get-Autoprueba([byte[]]$Datos) {
+    # Byte 363 de los datos S.M.A.R.T.: cómo acabó la última autoprueba que hizo el propio disco.
+    if (-not $Datos -or $Datos.Length -lt 364) { return $null }
+    $c = [int]$Datos[363] -shr 4
+    $textos = @{ 0 = 'Sin errores, o nunca se ha hecho'; 1 = 'La cancelaron'; 2 = 'La interrumpió un reinicio'; 3 = 'Falló: error grave'; 4 = 'Falló: pieza desconocida'
+        5 = 'Falló: parte eléctrica'; 6 = 'Falló: parte mecánica'; 7 = 'Falló al leer'; 8 = 'Falló: posible golpe'; 15 = 'En marcha' }
+    if (-not $textos.ContainsKey($c)) { return $null }
+    return [pscustomobject]@{ Codigo = $c; Texto = $textos[$c]; Fallo = ($c -ge 3 -and $c -le 8) }
+}
+
+function Get-ResumenEventos($Eventos, $Numero, $Letras) {
+    # Cuenta los avisos de disco que Windows anotó. Cada evento: Id, Proveedor, Textos.
+    $r = @{ Danados = 0; Fallo = 0; Conexion = 0; Archivos = 0; SinDisco = 0 }
+    foreach ($e in $Eventos) {
+        $t = @($e.Textos) -join ' '
+        $mio = $t -match "Harddisk$Numero(\D|$)"
+        if ($e.Id -eq 55) {
+            if (@($Letras | Where-Object { $t -match "(^|[^A-Za-z])${_}:" }).Count) { $r.Archivos++ }
+            elseif ($t -notmatch '(^|[^A-Za-z])[A-Za-z]:') { $r.SinDisco++ }
+            continue
+        }
+        if (-not $mio) { if ($t -notmatch 'Harddisk\d') { $r.SinDisco++ }; continue }
+        switch ($e.Id) {
+            7 { $r.Danados++ }
+            52 { $r.Fallo++ }
+            default { $r.Conexion++ }
+        }
+    }
+    return $r
+}
+
+function Get-Caracteristicas($L) {
+    # Filas de la página Características: grupo, nombre, valor y explicación. Sin número de serie.
+    $f = $L.Ficha
+    if (-not $f) { $f = @{} }
+    $fila = { param($Grupo, $Nombre, $Valor, $Explica) [pscustomobject]@{ Grupo = $Grupo; Nombre = $Nombre; Valor = (Texto-Dato $Valor); Explica = $Explica } }
+    $sino = { param($v, $si, $no) if ($null -eq $v) { $null } elseif ($v) { $si } else { $no } }
+    $ata = $f.Ata; $nv = $f.IdNvme
+    $tipo = $null
+    if ($L.EsSSD) { $tipo = 'SSD (memoria, sin piezas móviles)' } elseif ($L.Tipo -eq 'HDD') { $tipo = 'Disco duro mecánico' }
+    & $fila 'Disco' 'Modelo' $L.Modelo 'Nombre que da el fabricante.'
+    & $fila 'Disco' 'Tipo' $tipo 'Un SSD es más rápido y aguanta mejor los golpes; un disco mecánico tiene piezas que giran.'
+    & $fila 'Disco' 'Firmware' $L.Firmware 'Programa interno del disco. Este optimizador nunca lo actualiza.'
+    & $fila 'Disco' 'Capacidad' (Texto-Tamano $L.Tamano) 'En GB de fabricante (1 GB = 1 000 000 000 de bytes). Windows cuenta de otra forma y muestra un número menor.'
+    if ($ata) {
+        & $fila 'Disco' 'Formato' $ata.Formato 'Tamaño físico: sirve para saber qué repuesto comprar.'
+        if (-not $L.EsSSD) { & $fila 'Disco' 'Giro' (Texto-Dato $ata.Rpm '{0} rpm') 'A más vueltas por minuto, menos espera.' }
+    }
+    & $fila 'Conexión' 'Interfaz' (Texto-Interfaz $L.Interfaz) 'Forma en que el disco se conecta al equipo.'
+    if ($L.Interfaz -eq 'SATA' -or $L.Interfaz -eq 'RAID') {
+        $max = $null; $act = $null; $norma = $null; $cola = $null
+        if ($ata) { $max = $ata.Maxima; $act = $ata.Actual; $norma = $ata.Norma; $cola = $ata.Cola }
+        $nota = 'Velocidad acordada entre el disco y el equipo.'
+        if ($ata -and $ata.GenActual -gt 0 -and $ata.GenActual -lt $ata.GenMaxima) { $nota = "El disco puede ir a $max, pero el equipo lo conecta a $act. Suele ser el límite del puerto; no es una avería." }
+        & $fila 'Conexión' 'Velocidad del enlace' $act $nota
+        & $fila 'Conexión' 'Velocidad máxima del disco' $max 'La que admite el disco si el puerto también puede.'
+        & $fila 'Conexión' 'Norma' $norma 'Versión del lenguaje que habla el disco.'
+        & $fila 'Conexión' 'Órdenes a la vez (NCQ)' $cola 'Peticiones que el disco puede tener en espera y ordenar.'
+    }
+    if ($nv) {
+        & $fila 'Conexión' 'Versión NVMe' $nv.Version 'Versión del lenguaje que habla el disco.'
+        & $fila 'Temperatura' 'Aviso del fabricante' (Texto-Dato $nv.Aviso '{0} °C') 'Desde aquí el fabricante lo considera demasiado caliente.'
+        & $fila 'Temperatura' 'Límite crítico' (Texto-Dato $nv.Critica '{0} °C') 'A esta temperatura puede dejar de funcionar para protegerse.'
+    }
+    if ($L.EsNvme -and $null -ne $L.Nvme.Escrito) {
+        & $fila 'Uso' 'Escrito en total' ('{0:N1} TB' -f ($L.Nvme.Escrito * 512000 / 1e12)) 'Compáralo con los TBW que promete el fabricante en su garantía.'
+        & $fila 'Uso' 'Leído en total' (Texto-Dato $(if ($null -ne $L.Nvme.Leido) { '{0:N1} TB' -f ($L.Nvme.Leido * 512000 / 1e12) })) 'Leer no desgasta el SSD de forma apreciable.'
+    }
+    & $fila 'Uso' 'Horas de encendido' (Texto-Dato $L.Horas '{0:N0}') 'Tiempo total encendido.'
+    & $fila 'Uso' 'Ciclos de encendido' (Texto-Dato $L.Encendidos '{0:N0}') 'Veces que se encendió.'
+    $auto = $null
+    if ($L.Autoprueba) { $auto = $L.Autoprueba.Texto }
+    if (-not $L.EsNvme) { & $fila 'Uso' 'Última autoprueba del disco' $auto 'Prueba que hace el propio disco. Este programa solo lee el resultado; no la inicia.' }
+    & $fila 'Funciones' 'S.M.A.R.T.' $(if ($ata) { $ata.Smart }) 'Vigilancia interna del disco.'
+    & $fila 'Funciones' 'TRIM en el disco' (& $sino $f.Trim 'sí' 'no') 'Permite que el SSD limpie lo borrado y conserve su velocidad.'
+    & $fila 'Funciones' 'TRIM en Windows' (& $sino $f.TrimWindows 'activado' 'desactivado') 'Si Windows avisa al SSD de lo que se borra.'
+    & $fila 'Funciones' 'Caché de escritura' $f.Cache 'Acelera el guardado. Si se corta la luz, puede perderse lo último que se escribía.'
+    if ($ata) { & $fila 'Funciones' 'Contraseña del disco' $ata.Bloqueo 'Bloqueo que guarda el propio disco. No es la contraseña de Windows.' }
+    & $fila 'Organización' 'Sector lógico' (Texto-Dato $f.SectorLogico '{0} bytes') 'Unidad mínima que ve Windows.'
+    & $fila 'Organización' 'Sector físico' (Texto-Dato $f.SectorFisico '{0} bytes') 'Unidad mínima real que declara el disco.'
+    & $fila 'Organización' 'Tabla de particiones' $f.Estilo 'GPT es la moderna; MBR, la antigua, no pasa de 2 TB.'
+    foreach ($q in @($f.Particiones | Where-Object { $_ })) {
+        $nombre = "Partición $($q.Numero)"
+        if ($q.Letra) { $nombre = "Unidad $($q.Letra):" }
+        $partes = @((Texto-Tamano $q.Tamano))
+        if ($q.Sistema) { $partes += $q.Sistema } elseif ($q.Tipo) { $partes += $q.Tipo }
+        if ($q.Total -gt 0) { $partes += ('{0:N0} % libre' -f (100 * $q.Libre / $q.Total)) }
+        if ($q.Cifrado) { $partes += $q.Cifrado }
+        $nota = 'Bien alineada con el disco.'
+        if ($q.Inicio % 4096 -ne 0) { $nota = 'No está alineada a 4 KiB: el disco trabaja de más y va más lento.' }
+        & $fila 'Organización' $nombre ($partes -join ', ') $nota
+    }
+    foreach ($e in @($f.Errores | Where-Object { $_ })) { & $fila 'No se pudo leer' $e[0] $e[1] 'Windows o el disco no dieron este dato.' }
+}
+
+# ------------------------------------------------------------------------- Riesgos
+
+$PulsoRiesgos = @{ 'Alto' = 'Malo'; 'Atención' = 'Precaución'; 'Bajo' = 'Bueno'; 'Sin datos' = 'No disponible' }
+
+function Get-BrutoAtributo($L, $Id) {
+    if ($L.EsNvme) { return $null }
+    $x = @($L.Atributos | Where-Object { $_.Id -eq $Id })
+    if ($x.Count) { return [int64]($x[0].Bruto -band 0xFFFFFFFFL) }
+    return $null
+}
+
+function Get-UltimaSuperficie($Historial, $Huella) {
+    return (@($Historial | Where-Object { $_.Clase -eq 'superficie' -and $_.Disco -eq $Huella }) | Select-Object -Last 1)
+}
+
+function Get-Riesgos($L, $A, $E, $Sup) {
+    # Qué puede pasar, con qué dato se sabe y qué hacer. Sin dato no se supone nada: "Sin datos".
+    $lista = New-Object System.Collections.Generic.List[object]
+    $poner = { param($Nivel, $Nombre, $Medido, $Explica, $Hacer) $lista.Add([pscustomobject]@{ Nivel = $Nivel; Nombre = $Nombre; Medido = $Medido; Explica = $Explica; Hacer = $Hacer }) }
+    $ev = $L.Eventos; $f = $L.Ficha
+    if (-not $f) { $f = @{} }
+
+    $malos = @($E.Alertas | Where-Object { $_.Nivel -eq 'Malo' })
+    $nivel = 'Bajo'; $medido = 'El disco no anuncia ningún fallo'
+    if ($malos.Count) { $nivel = 'Alto'; $medido = ($malos | ForEach-Object { $_.Titulo }) -join '; ' }
+    elseif ($E.Estado -eq 'No disponible') { $nivel = 'Sin datos'; $medido = 'El disco no dio datos suficientes' }
+    & $poner $nivel 'Avería del disco' $medido 'El propio disco vigila sus límites y avisa cuando los supera. Muchos discos fallan sin avisar.' 'Si es Alto, copia tus archivos hoy y cambia el disco. Si es Bajo, mantén igualmente una copia.'
+
+    $partes = @(); $nivel = 'Sin datos'
+    foreach ($x in @(@($L.Reasignados, 'reasignados'), @($L.Pendientes, 'pendientes'), @($L.NoRecuperables, 'no recuperables'))) {
+        if ($null -ne $x[0]) { $partes += "$($x[0]) $($x[1])"; if ($nivel -eq 'Sin datos') { $nivel = 'Bajo' } }
+    }
+    if ($L.Reasignados -gt 0) { $nivel = 'Atención' }
+    if ($Sup) {
+        $partes += "superficie del $($Sup.Fecha) ($($Sup.Porcentaje) % leído): $($Sup.Ilegibles) ilegibles, $($Sup.Inestables) inestables"
+        if ($nivel -eq 'Sin datos') { $nivel = 'Bajo' }
+        if ($Sup.Inestables -gt 0) { $nivel = 'Atención' }
+    }
+    if ($L.Pendientes -gt 0 -or $L.NoRecuperables -gt 0 -or ($Sup -and $Sup.Ilegibles -gt 0)) { $nivel = 'Alto' }
+    if (-not $partes.Count) { $partes = @('El disco no lo informa y no se ha revisado la superficie') }
+    & $poner $nivel 'Sectores dañados o débiles' ($partes -join '; ') 'Reasignado: zona dañada ya sustituida. Pendiente: zona débil que el disco no lee bien y puede perder datos. No recuperable: lo que había allí se perdió.' 'Revisa la página Superficie para ver dónde están. Si aparecen más con el tiempo, cambia el disco.'
+
+    $partes = @(); $hay = $false; $suma = 0
+    foreach ($x in @(@(187, 'no corregidos'), @(184, 'internos'), @(181, 'al escribir'), @(171, 'al escribir'), @(182, 'al borrar'), @(172, 'al borrar'))) {
+        $v = Get-BrutoAtributo $L $x[0]
+        if ($null -ne $v) { $hay = $true; $suma += $v; if ($v -gt 0) { $partes += "$v $($x[1])" } }
+    }
+    $nivel = 'Sin datos'
+    if ($hay -or $ev) { $nivel = 'Bajo' }
+    if ($suma -gt 0) { $nivel = 'Atención' }
+    if ($ev -and $ev.Danados -gt 0) { $nivel = 'Alto'; $partes += "Windows encontró bloques dañados $($ev.Danados) veces en 30 días" }
+    if (-not $partes.Count) { $partes = @('Ningún error anotado'); if ($nivel -eq 'Sin datos') { $partes = @('Ni el disco ni Windows lo informan') } }
+    & $poner $nivel 'Errores al leer o guardar' ($partes -join '; ') 'Operaciones que el disco no pudo completar. Un archivo puede quedar dañado aunque el equipo parezca normal.' 'Con errores, copia lo importante y vuelve a mirar en unos días si el número sube.'
+
+    if ($L.EsSSD) {
+        $nivel = 'Sin datos'; $medido = 'El disco no informa de su vida restante'
+        if ($null -ne $L.Vida) {
+            $nivel = 'Bajo'; $medido = "Queda un $($L.Vida) % según el fabricante"
+            if ($L.Vida -le $A.Vida) { $nivel = 'Alto' } elseif ($L.Vida -le 30) { $nivel = 'Atención' }
+        }
+        & $poner $nivel 'Desgaste del SSD' $medido 'La memoria admite un número limitado de escrituras. Llegar a 0 % no lo apaga, pero deja de estar garantizado.' 'Cuando quede poco, planea el cambio con calma.'
+        $nivel = 'Sin datos'; $medido = 'No se pudo consultar'
+        if ($null -ne $f.TrimWindows) { $nivel = 'Bajo'; $medido = 'Windows tiene TRIM activado'; if (-not $f.TrimWindows) { $nivel = 'Atención'; $medido = 'Windows tiene TRIM desactivado' } }
+        & $poner $nivel 'Pérdida de velocidad' $medido 'Sin TRIM, el SSD no sabe qué está borrado y se vuelve más lento con el tiempo.' 'Usa "Optimizar el disco" en el optimizador de vez en cuando.'
+    } elseif ($L.Tipo -eq 'HDD') {
+        $a10 = Get-BrutoAtributo $L 10; $a191 = Get-BrutoAtributo $L 191; $nivel = 'Sin datos'; $medido = 'El disco no lo informa'
+        if ($null -ne $a10 -or $null -ne $a191) { $nivel = 'Bajo'; $medido = "Reintentos de arranque: $(Texto-Dato $a10); golpes: $(Texto-Dato $a191)" }
+        if ($a191 -gt 0) { $nivel = 'Atención' }
+        if ($a10 -gt 0) { $nivel = 'Alto' }
+        & $poner $nivel 'Parte mecánica' $medido 'Un motor que necesita varios intentos para girar está cerca de fallar. Los golpes dañan el cabezal.' 'No muevas el equipo encendido. Si suena raro, copia tus archivos cuanto antes.'
+    }
+
+    $limite = $A.TempHDD
+    if ($L.EsSSD) { $limite = $A.TempSSD }
+    $nivel = 'Sin datos'; $medido = 'El disco no informa de su temperatura'
+    if ($null -ne $L.Temperatura) {
+        $nivel = 'Bajo'; $medido = "$($L.Temperatura) °C ahora; tu aviso está en $limite °C"
+        if ($L.Temperatura -ge $limite) { $nivel = 'Atención' }
+        if ($L.Temperatura -ge $limite + 10) { $nivel = 'Alto' }
+    }
+    & $poner $nivel 'Calor' $medido 'El calor continuo acorta la vida del disco y puede frenarlo.' 'Limpia las rejillas y usa el portátil sobre una superficie dura.'
+
+    $cortes = $null
+    if ($L.EsNvme) { $cortes = $L.Nvme.ApagadosBruscos } else { foreach ($id in 174, 192) { if ($null -eq $cortes) { $cortes = Get-BrutoAtributo $L $id } } }
+    $nivel = 'Sin datos'; $medido = 'El disco no lo informa'
+    if ($null -ne $cortes -and $L.Encendidos -gt 0) {
+        if ($cortes -le $L.Encendidos) {
+            $nivel = 'Bajo'; $medido = "$cortes de $($L.Encendidos) encendidos acabaron de golpe"
+            if ($cortes -ge 10 -and $cortes / $L.Encendidos -ge 0.2) { $nivel = 'Atención' }
+        } else { $medido = "$cortes, más que encendidos: el fabricante cuenta otra cosa" }
+    }
+    & $poner $nivel 'Apagones y apagados bruscos' $medido 'Si se corta la corriente mientras guarda, puede perderse un archivo o dañarse Windows.' 'Apaga siempre desde Windows. Si la batería del portátil está agotada, cualquier tirón del cable lo apaga.'
+
+    $crc = Get-BrutoAtributo $L 199; $partes = @(); $nivel = 'Sin datos'
+    if ($null -ne $crc) { $nivel = 'Bajo'; if ($crc -gt 0) { $nivel = 'Atención'; $partes += "$crc errores de cable en toda su vida" } }
+    if ($ev) { if ($nivel -eq 'Sin datos') { $nivel = 'Bajo' }; if ($ev.Conexion -gt 0) { $nivel = 'Atención'; $partes += "Windows tuvo que repetir o esperar $($ev.Conexion) operaciones en 30 días" } }
+    if (-not $partes.Count) { $partes = @('Sin errores de conexión'); if ($nivel -eq 'Sin datos') { $partes = @('Ni el disco ni Windows lo informan') } }
+    & $poner $nivel 'Cable o conexión' ($partes -join '; ') 'Suele ser el cable o el conector, no el disco. El contador del disco no baja nunca: importa si aumenta.' 'Si aumenta, revisa que el disco esté bien encajado o cambia el cable.'
+
+    $vol = @($f.Particiones | Where-Object { $_ -and $_.Letra -and $_.Total -gt 0 })
+    $nivel = 'Sin datos'; $medido = 'No hay unidades con letra que medir'
+    if ($vol.Count) {
+        $nivel = 'Bajo'; $partes = @()
+        foreach ($q in $vol) {
+            $pc = 100 * $q.Libre / $q.Total
+            $partes += ('{0}: {1:N0} % libre' -f $q.Letra, $pc)
+            if ($pc -lt 5) { $nivel = 'Alto' } elseif ($pc -lt 10 -and $nivel -ne 'Alto') { $nivel = 'Atención' }
+        }
+        $medido = $partes -join '; '
+    }
+    & $poner $nivel 'Falta de espacio' $medido 'Con el disco casi lleno Windows va lento, no se actualiza bien y un SSD se desgasta más.' 'Intenta dejar libre al menos un 10 %.'
+
+    $nivel = 'Sin datos'; $partes = @()
+    if ($vol.Count -or $ev) { $nivel = 'Bajo' }
+    foreach ($q in $vol) { if ($q.Salud -and $q.Salud -ne 'Healthy') { $nivel = 'Alto'; $partes += "Windows marca $($q.Letra): con problemas" } }
+    if ($ev -and $ev.Archivos -gt 0) { $nivel = 'Alto'; $partes += "Windows encontró daños en la organización de los archivos $($ev.Archivos) veces en 30 días" }
+    if (-not $partes.Count) { $partes = @('Windows no ve daños'); if ($nivel -eq 'Sin datos') { $partes = @('No se pudo consultar') } }
+    & $poner $nivel 'Organización de los archivos' ($partes -join '; ') 'Es el índice que dice dónde está cada archivo. Si se daña, pueden dejar de abrirse carpetas enteras.' 'Copia lo importante y después usa la comprobación de errores de Windows (Propiedades de la unidad > Herramientas).'
+
+    $orden = @('Alto', 'Atención', 'Sin datos', 'Bajo')
+    foreach ($n in $orden) { $lista | Where-Object { $_.Nivel -eq $n } }
+}
+
+# --------------------------------------------------------------------- Particiones
+# Solo cálculo y lectura: este programa no crea, cambia ni borra particiones.
+
+$PulsoUnidades = [ordered]@{
+    'GB como los muestra Windows' = [decimal]1073741824
+    'GB de fabricante'            = [decimal]1000000000
+    'TB como los muestra Windows' = [decimal]1099511627776
+    'TB de fabricante'            = [decimal]1000000000000
+}
+
+function Get-Huecos($Particiones, [int64]$Tamano) {
+    # Espacio sin asignar, en tramos alineados a 1 MiB. Se reserva 1 MiB al principio y al final del disco.
+    $mib = [int64]1048576
+    $pos = $mib; $fin = [int64]([Math]::Floor([decimal]($Tamano - $mib) / $mib)) * $mib
+    foreach ($q in @($Particiones | Where-Object { $_ } | Sort-Object { [int64]$_.Inicio })) {
+        $tope = [int64]([Math]::Floor([decimal]$q.Inicio / $mib)) * $mib
+        if ($tope -gt $fin) { $tope = $fin }
+        if ($tope - $pos -ge $mib) { [pscustomobject]@{ Inicio = $pos; Tamano = [int64]($tope - $pos) } }
+        $sigue = [int64]([Math]::Ceiling([decimal]([int64]$q.Inicio + [int64]$q.Tamano) / $mib)) * $mib
+        if ($sigue -gt $pos) { $pos = $sigue }     # las lógicas van dentro de una extendida: no se retrocede
+    }
+    if ($fin - $pos -ge $mib) { [pscustomobject]@{ Inicio = $pos; Tamano = [int64]($fin - $pos) } }
+}
+
+function Get-PlanParticion([decimal]$Cantidad, $Unidad, $Particiones, [int64]$Tamano, $Estilo) {
+    # Qué cifra escribir en Windows para obtener ese tamaño, y si cabe. Windows trabaja en MB de 1 048 576 bytes.
+    $mib = [decimal]1048576
+    $pedidos = [Math]::Ceiling($Cantidad * $PulsoUnidades[$Unidad])
+    $mb = [int64][Math]::Ceiling($pedidos / $mib)
+    if ($Unidad -like '*Windows') { $mb++ }       # NTFS se queda un poco: sin este MB se vería, por ejemplo, 99,9 en vez de 100
+    $bytes = [int64]($mb * $mib)
+    $r = [ordered]@{ MB = $mb; Bytes = $bytes; Pedidos = [int64]$pedidos; Sobra = [int64]($bytes - $pedidos); GiB = $bytes / 1GB; GB = $bytes / 1e9; Cabe = $false; Inicio = $null; Motivo = ''; MayorHueco = [int64]0 }
+    $huecos = @(Get-Huecos $Particiones $Tamano)
+    if ($huecos.Count) { $r.MayorHueco = [int64]($huecos | Measure-Object Tamano -Maximum).Maximum }
+    $sirven = @($huecos | Where-Object { $_.Tamano -ge $bytes } | Sort-Object Tamano)
+    $primarias = @($Particiones | Where-Object { $_ -and $_.Tipo -ne 'Logical' }).Count
+    if ($Cantidad -le 0) { $r.Motivo = 'Escribe un tamaño mayor que 0.' }
+    elseif (-not $huecos.Count) { $r.Motivo = 'No hay espacio sin asignar: antes habría que reducir una partición.' }
+    elseif (-not $sirven.Count) { $r.Motivo = 'No cabe: el mayor hueco sin asignar tiene {0:N0} MB.' -f [Math]::Floor($r.MayorHueco / 1MB) }
+    elseif ($Estilo -eq 'MBR' -and $primarias -ge 4) { $r.Motivo = 'La tabla MBR de este disco ya tiene el máximo de 4 particiones.' }
+    elseif ($Estilo -eq 'MBR' -and ($sirven[0].Inicio + $bytes) -gt 2199023255552) { $r.Motivo = 'La tabla MBR no puede pasar de 2 TB.' }
+    else { $r.Cabe = $true; $r.Inicio = [int64]$sirven[0].Inicio; $r.Motivo = 'Cabe en el espacio sin asignar.' }
+    return [pscustomobject]$r
+}
+
+# ------------------------------------------------------------- Copia completa del disco
+# Usa la herramienta de Windows (wbadmin): guarda una imagen en otro disco, en la carpeta WindowsImageBackup.
+# No formatea ni borra el destino. Un clon directo de disco a disco sí lo borraría: por eso no se ofrece.
+
+function Get-TamanoCopia($L) {
+    # Lo ocupado en las unidades con letra más las particiones sin letra enteras. Vacío si falta algún dato.
+    if (-not $L.Ficha) { return $null }
+    $p = @($L.Ficha.Particiones | Where-Object { $_ })
+    if (-not $p.Count) { return $null }
+    [int64]$t = 0
+    foreach ($q in $p) {
+        if ($q.Letra) { if ($q.Total -le 0) { return $null }; $t += $q.Total - $q.Libre } else { $t += $q.Tamano }
+    }
+    return $t
+}
+
+function Test-DestinoCopia($L, $Letra, $Formato, [int64]$Libre, [bool]$YaHayImagen) {
+    # Devuelve el motivo por el que no se puede copiar ahí, o nada si se puede.
+    if (@($L.Letras) -contains $Letra) { return 'Esa unidad está en el mismo disco que quieres copiar. Si el disco falla, perderías también la copia.' }
+    if ($Formato -ne 'NTFS') { return "La unidad ${Letra}: usa $Formato y hace falta NTFS. Este programa no la formatea." }
+    if ($YaHayImagen) { return "En ${Letra}: ya hay una imagen anterior (carpeta WindowsImageBackup) y podría sustituirse. Para no borrar nada, cambia antes el nombre de esa carpeta o usa otro disco." }
+    if (-not @($L.Letras).Count) { return 'Este disco no tiene ninguna unidad con letra que copiar.' }
+    foreach ($q in @($L.Ficha.Particiones | Where-Object { $_ -and $_.Letra })) { if ($q.Sistema -ne 'NTFS') { return "La unidad $($q.Letra): no es NTFS y la herramienta de Windows no puede copiarla." } }
+    $t = Get-TamanoCopia $L
+    if ($null -eq $t) { return 'No se pudo saber cuánto ocupa el disco, así que no se empieza.' }
+    $hace = [int64]($t * 1.1) + 1GB
+    if ($Libre -lt $hace) { return ('No cabe: hacen falta unos {0:N1} GB libres y hay {1:N1} GB.' -f ($hace / 1GB), ($Libre / 1GB)) }
+}
+
+function Get-OrdenCopia($L, $Letra, $Sistema) {
+    $o = @('start', 'backup', "-backupTarget:${Letra}:", "-include:$((@($L.Letras) | ForEach-Object { "${_}:" }) -join ',')")
+    if (@($L.Letras) -contains "$Sistema".TrimEnd(':')) { $o += '-allCritical' }   # incluye el arranque, para poder restaurar Windows
+    return $o + '-quiet'
+}
+
+# ---------------------------------------------------------------------- Superficie
+
+$PulsoClases = @{ 2 = 'Lenta'; 3 = 'Inestable'; 4 = 'Ilegible' }
+
+function Get-UbicacionZona($Desde, $Particiones) {
+    # A qué partición y a qué grupo (cluster) corresponde una posición del disco.
+    foreach ($q in @($Particiones | Where-Object { $_ })) {
+        if ($Desde -ge $q.Inicio -and $Desde -lt $q.Inicio + $q.Tamano) {
+            $nombre = "Partición $($q.Numero)"; $cluster = $null
+            if ($q.Letra) { $nombre = "$($q.Letra):" }
+            if ($q.Letra -and $q.Sistema -eq 'NTFS' -and $q.Cluster -gt 0) { $cluster = [int64][Math]::Floor(($Desde - $q.Inicio) / $q.Cluster) }
+            return [pscustomobject]@{ Nombre = $nombre; Letra = $q.Letra; Cluster = $cluster }
+        }
+    }
+    return [pscustomobject]@{ Nombre = 'Sin partición'; Letra = $null; Cluster = $null }
+}
+
+function Get-TextoCluster($Lineas) {
+    # fsutil responde "Cluster 0x... used by ----D \carpeta\archivo". El texto cambia con el idioma; la ruta no.
+    foreach ($x in $Lineas) { if ("$x" -match '\s(\\.+)$') { return ($Matches[1].Trim() -replace '::\$DATA$', '') } }
+    $t = (@($Lineas | ForEach-Object { "$_".Trim() } | Where-Object { $_ }) -join ' ').Trim()
+    if ($t) { return $t }
+    return 'Ningún archivo'
+}
+
+function Buscar-ArchivosDanados($Zonas, $Particiones) {
+    # Solo pregunta a Windows quién usa cada grupo; no abre ni cambia los archivos.
+    foreach ($z in @($Zonas | Select-Object -First 40)) {
+        $u = Get-UbicacionZona $z.Desde $Particiones
+        $texto = 'no disponible (solo se puede saber en NTFS)'
+        if (-not $u.Letra) { $texto = 'Fuera de tus unidades' }
+        elseif ($null -ne $u.Cluster) {
+            try { $texto = Get-TextoCluster @(& "$env:SystemRoot\System32\fsutil.exe" volume querycluster "$($u.Letra):" $u.Cluster) }
+            catch { $texto = "no disponible: $($_.Exception.Message.Trim())" }
+        }
+        [pscustomobject]@{ Desde = $z.Desde; Texto = $texto }
+    }
+}
+
+function New-RegistroSuperficie($L, $M, $Completa) {
+    $pc = 0
+    if ($M.Tamano -gt 0) { $pc = [Math]::Round([Math]::Min([double]100, 100.0 * $M.Hechos * 1MB / $M.Tamano), 1) }
+    [pscustomobject]@{
+        Clase = 'superficie'; Fecha = (Get-Date).ToString('yyyy-MM-dd HH:mm'); Disco = $L.Huella; Modelo = $L.Modelo
+        Completa = [bool]$Completa; Porcentaje = $pc; Ilegibles = $M.Ilegibles; Inestables = $M.Inestables; Lentos = $M.Lentos
+        MBs = [Math]::Round($M.MBs, 1); PeorMs = [Math]::Round($M.PeorMs, 0); Final = $M.Estado
+        Sectores = @($M.Zonas | Where-Object { $_.Clase -ge 3 } | Select-Object -First 50 | ForEach-Object { [pscustomobject]@{ Sector = [int64]($_.Desde / $M.Sector); Bytes = $_.Bytes; Clase = $_.Clase } })
+    }
+}
+
+function Texto-Superficie($S) {
+    $que = 'revisión completa'
+    if (-not $S.Completa) { $que = 'muestra repartida' }
+    if ($S.Final -ne 'terminado') { $que += ' sin terminar' }
+    return ('{0}, {1} % del disco leído. Bloques ilegibles: {2}; inestables: {3}; lentos: {4}. Media: {5:N0} MB/s' -f $que, $S.Porcentaje, $S.Ilegibles, $S.Inestables, $S.Lentos, $S.MBs)
 }
 
 # -------------------------------------------------------------------- Historial
@@ -722,6 +1332,54 @@ function New-RegistroVelocidad($Huella, $Modelo, $Resultados, $Ajuste) {
 
 # --------------------------------------------------------- Lectura real del disco
 
+function Get-EventosDisco {
+    # Avisos de disco del registro de Windows, últimos 30 días. 7 bloque dañado, 52 fallo anunciado,
+    # 11, 51, 129 y 153 problemas de conexión o espera, 55 daños en la organización de los archivos.
+    try { $lista = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 7, 11, 51, 52, 55, 129, 153; StartTime = (Get-Date).AddDays(-30) } -MaxEvents 1000) }
+    catch { if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { return }; throw }
+    foreach ($e in $lista) {
+        if ($e.ProviderName -notmatch '^(disk|(Microsoft-Windows-)?Ntfs|stor\w+|iaStor\w*|amd\w+|nvme\w*|usbstor|uaspstor)$') { continue }
+        [pscustomobject]@{ Id = [int]$e.Id; Proveedor = $e.ProviderName; Textos = @($e.Properties | ForEach-Object { "$($_.Value)" }) }
+    }
+}
+
+function Get-TrimWindows {
+    # Solo consulta. DisableDeleteNotify = 0 significa que TRIM está activado.
+    $t = @(& "$env:SystemRoot\System32\fsutil.exe" behavior query DisableDeleteNotify) -join "`n"
+    if ($t -match 'NTFS\s+DisableDeleteNotify\s*=\s*(\d)' -or $t -match 'DisableDeleteNotify\s*=\s*(\d)') { return ($Matches[1] -eq '0') }
+    return $null
+}
+
+function Get-Ficha($F, $N, $Cifrado) {
+    # Cada dato por separado: si uno falla, se anota y se sigue con los demás.
+    $r = @{ SectorLogico = $null; SectorFisico = $null; Estilo = $null; Particiones = @(); Trim = $null; Cache = $null; Ata = $null; IdNvme = $null; TrimWindows = $null; Errores = @() }
+    if ($F.LogicalSectorSize -gt 0) { $r.SectorLogico = [int]$F.LogicalSectorSize }
+    if ($F.PhysicalSectorSize -gt 0) { $r.SectorFisico = [int]$F.PhysicalSectorSize }
+    if ($null -eq $N) { return $r }
+    $probar = { param($Que, $Accion) try { & $Accion } catch { $r.Errores += , @($Que, $_.Exception.GetBaseException().Message.Trim()) } }
+    & $probar 'Tabla de particiones' { $r.Estilo = "$((Get-Disk -Number $N).PartitionStyle)" }
+    & $probar 'Particiones' {
+        $r.Particiones = @(foreach ($q in @(Get-Partition -DiskNumber $N)) {
+            $x = @{ Numero = $q.PartitionNumber; Letra = $null; Tipo = "$($q.Type)"; Inicio = [int64]$q.Offset; Tamano = [int64]$q.Size; Sistema = ''; Total = 0; Libre = 0; Cluster = 0; Salud = ''; Cifrado = '' }
+            if ("$($q.DriveLetter)" -match '^[A-Za-z]$') {
+                $x.Letra = "$($q.DriveLetter)"
+                $v = Get-Volume -DriveLetter $x.Letra -ErrorAction SilentlyContinue
+                if ($v) { $x.Sistema = "$($v.FileSystem)"; $x.Total = [int64]$v.Size; $x.Libre = [int64]$v.SizeRemaining; $x.Cluster = [int64]$v.AllocationUnitSize; $x.Salud = "$($v.HealthStatus)" }
+                if ($Cifrado.ContainsKey($x.Letra)) { $x.Cifrado = $Cifrado[$x.Letra] }
+            }
+            $x
+        })
+    }
+    & $probar 'TRIM' { $b = [PulsoDisco.Consulta]::Propiedad($N, 8); if ($b.Length -ge 9) { $r.Trim = $b[8] -ne 0 } }
+    & $probar 'Caché de escritura' {
+        $b = [PulsoDisco.Consulta]::Propiedad($N, 4)
+        if ($b.Length -ge 16) { switch ([BitConverter]::ToInt32($b, 12)) { 1 { $r.Cache = 'desactivada' } 2 { $r.Cache = 'activada' } } }
+    }
+    if ("$($F.BusType)" -eq 'NVMe') { & $probar 'Ficha NVMe' { $r.IdNvme = ConvertFrom-IdentifyNvme ([PulsoDisco.Consulta]::IdentificarNvme($N)) } }
+    elseif ("$($F.BusType)" -ne 'USB') { & $probar 'Ficha SATA' { $r.Ata = ConvertFrom-Identify ([PulsoDisco.Consulta]::IdentificarAta($N)) } }
+    return $r
+}
+
 function Get-Crudos {
     # Solo consultas. Cada dato que falla queda en Notas y se muestra como "no disponible".
     $unidades = @(Get-CimInstance Win32_DiskDrive)
@@ -730,6 +1388,16 @@ function Get-Crudos {
         try { $tablas[$c] = @(Get-CimInstance -Namespace 'root/wmi' -ClassName "MSStorageDriver_$c") }
         catch { $tablas[$c] = @(); if (-not $avisoSmart) { $avisoSmart = $_.Exception.Message.Trim() } }
     }
+    $eventos = $null; $falloEventos = ''
+    try { $eventos = @(Get-EventosDisco) } catch { $falloEventos = $_.Exception.Message.Trim() }
+    $trim = $null; $falloTrim = ''
+    try { $trim = Get-TrimWindows } catch { $falloTrim = $_.Exception.Message.Trim() }
+    $cifrado = @{}
+    try {
+        foreach ($v in @(Get-CimInstance -Namespace 'root/cimv2/Security/MicrosoftVolumeEncryption' -ClassName Win32_EncryptableVolume)) {
+            if ("$($v.DriveLetter)" -match '^([A-Za-z]):') { $l = $Matches[1]; if ($v.ProtectionStatus -eq 1) { $cifrado[$l] = 'cifrada con BitLocker' } elseif ($v.ProtectionStatus -eq 0) { $cifrado[$l] = 'sin cifrar' } }
+        }
+    } catch { }   # sin administrador o sin BitLocker: no se dice nada del cifrado
     foreach ($f in @(Get-PhysicalDisk | Sort-Object { [int]"0$($_.DeviceId)" })) {
         $notas = New-Object System.Collections.Generic.List[string]
         $n = $null
@@ -751,6 +1419,12 @@ function Get-Crudos {
             $r = $f | Get-StorageReliabilityCounter
             if ($r) { $c.Contadores = @{ Temperatura = $r.Temperature; Horas = $r.PowerOnHours } }
         } catch { $notas.Add("Contadores de Windows: $($_.Exception.Message.Trim())") }
+
+        $c.Ficha = Get-Ficha $f $n $cifrado
+        $c.Ficha.TrimWindows = $trim
+        if ($falloTrim) { $c.Ficha.Errores += , @('TRIM en Windows', $falloTrim) }
+        if ($null -ne $eventos -and $null -ne $n) { $c.Eventos = Get-ResumenEventos $eventos $n $c.Letras }
+        elseif ($falloEventos) { $c.Ficha.Errores += , @('Registro de Windows', $falloEventos) }
 
         if ($c.Interfaz -eq 'NVMe' -and $null -ne $n) {
             try { $c.Nvme = [PulsoDisco.Consulta]::SaludNvme($n) }
@@ -879,6 +1553,16 @@ function New-InformeTexto($Discos, $Historial) {
         $datos = Get-DatosInforme $l
         foreach ($k in $datos.Keys) { $s.Add(('{0,-20} {1}' -f $k, $datos[$k])) }
         foreach ($n in $l.Notas) { $s.Add("Nota: $n") }
+        $sup = Get-UltimaSuperficie $Historial $l.Huella
+        $s.Add(''); $s.Add('Riesgos:')
+        foreach ($x in @(Get-Riesgos $l (Get-AjustesPulso) $e $sup)) { $s.Add(('  [{0}] {1}: {2}' -f $x.Nivel, $x.Nombre, $x.Medido)) }
+        $s.Add(''); $s.Add('Superficie:')
+        if ($sup) {
+            $s.Add("  $($sup.Fecha), $(Texto-Superficie $sup)")
+            foreach ($z in @($sup.Sectores | Where-Object { $_ })) { $s.Add("    Sector $($z.Sector), $($z.Bytes) bytes: $($PulsoClases[[int]$z.Clase])") }
+        } else { $s.Add('  Sin revisar.') }
+        $s.Add(''); $s.Add('Características:')
+        foreach ($x in @(Get-Caracteristicas $l)) { $s.Add(('  {0,-30} {1}' -f $x.Nombre, $x.Valor)) }
         if ($l.Atributos.Count) {
             $s.Add(''); $s.Add(('{0,-4} {1,-42} {2,7} {3,6} {4,7}  {5}' -f 'ID', 'S.M.A.R.T.', 'Actual', 'Peor', 'Umbral', 'Bruto'))
             foreach ($x in $l.Atributos) {
@@ -922,6 +1606,20 @@ function New-InformeHtml($Discos, $Historial) {
         foreach ($k in $datos.Keys) { [void]$s.Append("<tr><th scope=`"row`">$(& $h $k)</th><td>$(& $h $datos[$k])</td></tr>") }
         [void]$s.Append('</table></div>')
         foreach ($n in $l.Notas) { [void]$s.Append("<p>Nota: $(& $h $n)</p>") }
+        $sup = Get-UltimaSuperficie $Historial $l.Huella
+        [void]$s.Append('<h3>Riesgos</h3><div class="t"><table><tr><th>Nivel</th><th>Riesgo</th><th>Lo que se ve</th><th>Qué hacer</th></tr>')
+        foreach ($x in @(Get-Riesgos $l (Get-AjustesPulso) $e $sup)) {
+            [void]$s.Append("<tr><td style=`"color:$($color[$PulsoRiesgos[$x.Nivel]]);font-weight:600`">$(& $h $x.Nivel)</td><td>$(& $h $x.Nombre)</td><td>$(& $h $x.Medido)</td><td>$(& $h $x.Hacer)</td></tr>")
+        }
+        [void]$s.Append('</table></div><h3>Superficie</h3>')
+        if ($sup) {
+            [void]$s.Append("<p>$(& $h $sup.Fecha), $(& $h (Texto-Superficie $sup)).</p>")
+            $zs = @($sup.Sectores | Where-Object { $_ })
+            if ($zs.Count) { [void]$s.Append('<ul>'); foreach ($z in $zs) { [void]$s.Append("<li>Sector $(& $h $z.Sector), $(& $h $z.Bytes) bytes: $(& $h $PulsoClases[[int]$z.Clase])</li>") }; [void]$s.Append('</ul>') }
+        } else { [void]$s.Append('<p>Sin revisar.</p>') }
+        [void]$s.Append('<h3>Características</h3><div class="t"><table>')
+        foreach ($x in @(Get-Caracteristicas $l)) { [void]$s.Append("<tr><th scope=`"row`">$(& $h $x.Nombre)</th><td>$(& $h $x.Valor)</td><td>$(& $h $x.Explica)</td></tr>") }
+        [void]$s.Append('</table></div>')
         if ($l.Atributos.Count) {
             [void]$s.Append('<h3>S.M.A.R.T.</h3><div class="t"><table><tr><th>ID</th><th>Nombre</th><th class="n">Actual</th><th class="n">Peor</th><th class="n">Umbral</th><th class="n">Bruto</th></tr>')
             foreach ($x in $l.Atributos) {
@@ -1299,6 +1997,628 @@ function Mostrar-Smart {
     }
 }
 
+# ------------------------------------------------------------- Página: Riesgos
+
+function New-Explicacion($Tabla, $Vacio, $Textos) {
+    # Tarjeta que explica la fila elegida. $Textos guarda, por fila, un título y un texto.
+    $c = New-Tarjeta '' {
+        param($g, $c)
+        $titulo = $c.Tag.Vacio; $texto = ''
+        $t = $UI[$c.Tag.Tabla]; $x = @($UI[$c.Tag.Textos])
+        if ($t.CurrentRow -and $t.CurrentRow.Index -lt $x.Count) { $titulo = $x[$t.CurrentRow.Index][0]; $texto = $x[$t.CurrentRow.Index][1] }
+        Dibujar-Texto $g $titulo $UI.Tema.Negrita $UI.Tema.Texto 16 10 ($c.ClientSize.Width - 32) 22
+        Dibujar-Texto $g $texto $UI.Tema.Normal $UI.Tema.Suave 16 33 ($c.ClientSize.Width - 32) ($c.ClientSize.Height - 40) 'Left, WordBreak, EndEllipsis'
+    }
+    $c.Tag.Tabla = $Tabla; $c.Tag.Vacio = $Vacio; $c.Tag.Textos = $Textos
+    $UI[$Tabla].Tag = $c
+    $UI[$Tabla].Add_SelectionChanged({ try { $this.Tag.Refresh() } catch { Avisar-Error $_ 'Al elegir una fila' } })
+    return $c
+}
+
+function New-PaginaRiesgos {
+    $r = New-Rejilla @('100%', 122) @('100%')
+    $c = New-Tarjeta 'Qué puede pasar con este disco' $null
+    $c.Padding = New-Object Windows.Forms.Padding -ArgumentList 12, 42, 12, 12
+    $UI.TablaRiesgos = New-Tabla @(@('Nivel', 38, $false), @('Riesgo', 95, $false), @('Lo que se ve', 230, $false))
+    $UI.TablaRiesgos.AccessibleName = 'Riesgos del disco'
+    $c.Controls.Add($UI.TablaRiesgos)
+    $r.Controls.Add($c, 0, 0)
+    $UI.TextosRiesgos = @()
+    $r.Controls.Add((New-Explicacion 'TablaRiesgos' 'Elige una fila para ver qué significa y qué hacer' 'TextosRiesgos'), 0, 1)
+    return $r
+}
+
+function Mostrar-Riesgos {
+    $t = $UI.TablaRiesgos; $UI.TextosRiesgos = @(); $t.Rows.Clear()
+    $d = Get-DiscoActual
+    if (-not $d) { return }
+    $lista = @(Get-Riesgos $d.Lectura $UI.Ajustes $d.Evaluacion (Get-UltimaSuperficie $UI.Historial $d.Lectura.Huella))
+    $UI.TextosRiesgos = @($lista | ForEach-Object { , @($_.Nombre, "$($_.Explica) Qué hacer: $($_.Hacer)") })
+    foreach ($x in $lista) {
+        $i = $t.Rows.Add([object[]]@($x.Nivel, $x.Nombre, $x.Medido))
+        if ($x.Nivel -ne 'Bajo') { $t.Rows[$i].DefaultCellStyle.ForeColor = $UI.Tema.Estados[$PulsoRiesgos[$x.Nivel]] }
+    }
+}
+
+# ------------------------------------------------------ Página: Características
+
+function New-PaginaCaracteristicas {
+    $r = New-Rejilla @('100%', 92) @('100%')
+    $c = New-Tarjeta 'Características' $null
+    $c.Padding = New-Object Windows.Forms.Padding -ArgumentList 12, 42, 12, 12
+    $UI.TablaFicha = New-Tabla @(@('Grupo', 70, $false), @('Característica', 120, $false), @('Valor', 190, $false))
+    $UI.TablaFicha.AccessibleName = 'Características del disco'
+    $c.Controls.Add($UI.TablaFicha)
+    $r.Controls.Add($c, 0, 0)
+    $UI.TextosFicha = @()
+    $r.Controls.Add((New-Explicacion 'TablaFicha' 'Elige una fila para ver qué significa' 'TextosFicha'), 0, 1)
+    return $r
+}
+
+function Mostrar-Caracteristicas {
+    $t = $UI.TablaFicha; $UI.TextosFicha = @(); $t.Rows.Clear()
+    $d = Get-DiscoActual
+    if (-not $d) { return }
+    $lista = @(Get-Caracteristicas $d.Lectura)
+    $UI.TextosFicha = @($lista | ForEach-Object { , @($_.Nombre, $_.Explica) })
+    $grupo = ''
+    foreach ($x in $lista) {
+        $g = ''
+        if ($x.Grupo -ne $grupo) { $g = $x.Grupo; $grupo = $x.Grupo }
+        $i = $t.Rows.Add([object[]]@($g, $x.Nombre, $x.Valor))
+        if ($x.Valor -eq $ND) { $t.Rows[$i].DefaultCellStyle.ForeColor = $UI.Tema.Suave }
+    }
+}
+
+# --------------------------------------------------------- Página: Particiones
+
+function New-PaginaParticiones {
+    $r = New-Rejilla @(104, '100%', 186) @('100%')
+    $UI.PBarra = New-Tarjeta 'Cómo está repartido el disco' {
+        param($g, $c)
+        $d = Get-DiscoActual
+        if (-not $d -or -not $d.Lectura.Ficha -or -not $d.Lectura.Tamano) { return }
+        $w = $c.ClientSize.Width - 32; $k = 0
+        Dibujar-Caja $g 16 46 $w 38 4 $UI.Tema.Pista $null
+        foreach ($q in @($d.Lectura.Ficha.Particiones | Where-Object { $_ })) {
+            $x = 16 + $w * ($q.Inicio / $d.Lectura.Tamano); $a = [Math]::Max([double]3, $w * ($q.Tamano / $d.Lectura.Tamano) - 2)
+            $color = @($UI.Tema.Acento, $UI.Tema.Mixta, $UI.Tema.Lateral)[$k % 3]; $k++
+            Dibujar-Caja $g $x 46 $a 38 4 $color $null
+            $n = "$($q.Numero)"
+            if ($q.Letra) { $n = "$($q.Letra):" }
+            if ($a -ge 34) { Dibujar-Texto $g $n $UI.Tema.Negrita ([Drawing.Color]::White) ($x + 6) 46 ($a - 10) 38 'Left, VerticalCenter, EndEllipsis' }
+        }
+    }
+    $r.Controls.Add($UI.PBarra, 0, 0)
+
+    $c = New-Tarjeta 'Tamaños exactos' $null
+    $c.Padding = New-Object Windows.Forms.Padding -ArgumentList 12, 42, 12, 10
+    $UI.TablaPart = New-Tabla @(@('Partición', 95, $false), @('Contenido', 95, $false), @('En Windows', 78, $true), @('Fabricante', 75, $true), @('MB en Windows', 75, $true), @('Bytes exactos', 105, $true))
+    $UI.TablaPart.AccessibleName = 'Particiones del disco'
+    $c.Controls.Add($UI.TablaPart)
+    $r.Controls.Add($c, 0, 1)
+
+    $k = New-Tarjeta 'Partición del tamaño exacto' {
+        param($g, $c)
+        $x = 404; $w = $c.ClientSize.Width - $x - 16; $p = $UI.PPlan
+        if (-not $p) { return }
+        $color = $UI.Tema.Estados['Precaución']
+        if ($p.Cabe) { $color = $UI.Tema.Estados['Bueno'] }
+        Dibujar-Texto $g ('{0} MB en Windows' -f $p.MB) $UI.Tema.Dato $UI.Tema.Acento $x 38 $w 38
+        Dibujar-Texto $g ('Son {0:N0} bytes: {1:N2} GB de fabricante. Windows mostrará unos {2:N2} GB.' -f $p.Bytes, $p.GB, $p.GiB) $UI.Tema.Normal $UI.Tema.Texto $x 80 $w 42 'Left, WordBreak, EndEllipsis'
+        Dibujar-Texto $g $p.Motivo $UI.Tema.Negrita $color $x 124 $w 42 'Left, WordBreak, EndEllipsis'
+    }
+    $k.Padding = New-Object Windows.Forms.Padding -ArgumentList 14, 46, 0, 8
+    $f = New-Fila
+    $f.Dock = 'Left'; $f.Width = 380
+    $UI.PCantidad = New-Numero 100 0 100000
+    $UI.PCantidad.DecimalPlaces = 2; $UI.PCantidad.Width = 110
+    $UI.PUnidad = New-Lista @($PulsoUnidades.Keys) 226
+    Add-Campo $f 'Quiero' $UI.PCantidad
+    Add-Campo $f 'Medido en' $UI.PUnidad
+    $UI.PBoton = New-Boton 'Crear la partición' $true
+    $UI.PBoton.Width = 190; $UI.PBoton.Margin = New-Object Windows.Forms.Padding -ArgumentList 2, 8, 0, 0
+    $UI.PBoton.Add_Click({ try { Pulsar-Crear } catch { Avisar-Error $_ 'Al crear la partición'; [void](Preguntar "No se pudo crear.`n`n$($UI.UltimoError)" 'OK' 'Error') } })
+    $f.Controls.Add($UI.PBoton)
+    $UI.PCantidad.Add_ValueChanged({ try { Calcular-Particion } catch { Avisar-Error $_ 'Al calcular' } })
+    $UI.PUnidad.Add_SelectedIndexChanged({ try { Calcular-Particion } catch { Avisar-Error $_ 'Al calcular' } })
+    $k.Controls.Add($f)
+    $UI.PCalculo = $k
+    $r.Controls.Add($k, 0, 2)
+    return $r
+}
+
+function Calcular-Particion {
+    $d = Get-DiscoActual; $UI.PPlan = $null
+    if ($d -and $d.Lectura.Ficha -and $d.Lectura.Tamano) {
+        $f = $d.Lectura.Ficha
+        $UI.PPlan = Get-PlanParticion ([decimal]$UI.PCantidad.Value) "$($UI.PUnidad.SelectedItem)" $f.Particiones $d.Lectura.Tamano $f.Estilo
+        if (@($f.Errores | Where-Object { $_ -and $_[0] -eq 'Particiones' }).Count) { $UI.PPlan.Cabe = $false; $UI.PPlan.Motivo = 'No se pudieron leer las particiones: no se sabe si cabe.' }
+    }
+    $UI.PCalculo.Refresh()
+}
+
+function Mostrar-Particiones {
+    $t = $UI.TablaPart; $t.Rows.Clear()
+    $d = Get-DiscoActual
+    if ($d -and $d.Lectura.Ficha -and $d.Lectura.Tamano) {
+        $l = $d.Lectura
+        $medidas = { param($b) @(('{0:N2} GB' -f ($b / 1GB)), ('{0:N2} GB' -f ($b / 1e9)), ('{0:N0}' -f [Math]::Floor($b / 1MB)), ('{0:N0}' -f $b)) }
+        $filas = @($l.Ficha.Particiones | Where-Object { $_ } | ForEach-Object {
+            $n = "Partición $($_.Numero)"
+            if ($_.Letra) { $n = "Unidad $($_.Letra):" }
+            $que = $_.Sistema
+            if (-not $que) { $que = $_.Tipo }
+            [pscustomobject]@{ Inicio = $_.Inicio; Celdas = @($n, (Texto-Dato $que)) + (& $medidas $_.Tamano) }
+        })
+        if (-not @($l.Ficha.Errores | Where-Object { $_ -and $_[0] -eq 'Particiones' }).Count) {
+            $filas += @(Get-Huecos $l.Ficha.Particiones $l.Tamano | ForEach-Object { [pscustomobject]@{ Inicio = $_.Inicio; Celdas = @('Sin asignar', 'Libre') + (& $medidas $_.Tamano) } })
+        }
+        foreach ($x in @($filas | Sort-Object { [int64]$_.Inicio })) { [void]$t.Rows.Add([object[]]$x.Celdas) }
+        [void]$t.Rows.Add([object[]](@('Disco entero', '') + (& $medidas $l.Tamano)))
+    }
+    Calcular-Particion
+}
+
+# --------------------------------------------------------------- Página: Copia
+
+function New-PaginaCopia {
+    $r = New-Rejilla @(176, '100%') @('100%')
+    $c = New-Tarjeta 'Copiar el disco entero a otro disco' {
+        param($g, $c)
+        $t = 'Guarda una imagen completa del disco elegido arriba dentro de otro disco, sin borrar lo que ya tenga. Con ella puedes recuperar Windows, programas y archivos. Para un disco que arranque al enchufarlo, usa Clonar.'
+        Dibujar-Texto $g $t $UI.Tema.Normal $UI.Tema.Texto 16 40 ($c.ClientSize.Width - 32) 62 'Left, WordBreak, EndEllipsis'
+    }
+    $c.Padding = New-Object Windows.Forms.Padding -ArgumentList 14, 104, 12, 8
+    $f = New-Fila
+    $UI.CDestino = New-Lista @() 340
+    Add-Campo $f 'Guardar en' $UI.CDestino
+    $UI.CBoton = New-Boton 'Hacer la copia' $true
+    $UI.CBoton.Width = 160; $UI.CBoton.Margin = New-Object Windows.Forms.Padding -ArgumentList 0, 18, 0, 0
+    $UI.CBoton.Add_Click({ try { Pulsar-Copia } catch { Avisar-Error $_ 'Al copiar el disco'; [void](Preguntar "No se pudo empezar.`n`n$($UI.UltimoError)" 'OK' 'Error') } })
+    $f.Controls.Add($UI.CBoton)
+    $c.Controls.Add($f)
+    $r.Controls.Add($c, 0, 0)
+    $m = New-Tarjeta 'Avance' $null
+    $m.Padding = New-Object Windows.Forms.Padding -ArgumentList 16, 42, 12, 12
+    $UI.CLog = New-Object Windows.Forms.RichTextBox
+    $UI.CLog.Dock = 'Fill'; $UI.CLog.ReadOnly = $true; $UI.CLog.BorderStyle = 'None'; $UI.CLog.BackColor = $UI.Tema.Tarjeta
+    $UI.CLog.Font = $UI.Tema.Normal; $UI.CLog.AccessibleName = 'Avance de la copia'
+    $m.Controls.Add($UI.CLog)
+    $r.Controls.Add($m, 0, 1)
+    return $r
+}
+
+function Escribir-Copia($Texto, $Nivel, $Caja = $UI.CLog) {
+    $color = $UI.Tema.Texto
+    if ($Nivel) { $color = $UI.Tema.Estados[$Nivel] }
+    $l = $Caja
+    $l.SelectionStart = $l.TextLength; $l.SelectionFont = $UI.Tema.Normal; $l.SelectionColor = $color; $l.AppendText("$Texto`n")
+    $l.SelectionStart = $l.TextLength; $l.ScrollToCaret()
+}
+
+function Mostrar-Copia {
+    if ($UI.Copia) { return }
+    $antes = "$($UI.CDestino.SelectedItem)"; $d = Get-DiscoActual
+    $UI.CDestino.Items.Clear(); $UI.CUnidades = @()
+    if (-not $d) { return }
+    $UI.CUnidades = @(Get-Unidades | Where-Object { @($d.Lectura.Letras) -notcontains $_.Name.Substring(0, 1) })
+    foreach ($u in $UI.CUnidades) { [void]$UI.CDestino.Items.Add(('{0}  ({1:N1} GB libres, {2})' -f $u.Name.Substring(0, 2), ($u.AvailableFreeSpace / 1GB), $u.DriveFormat)) }
+    if ($UI.CDestino.Items.Count) { $UI.CDestino.SelectedIndex = 0; for ($i = 0; $i -lt $UI.CDestino.Items.Count; $i++) { if ("$($UI.CDestino.Items[$i])" -eq $antes) { $UI.CDestino.SelectedIndex = $i } } }
+}
+
+function Pulsar-Copia {
+    if ($UI.Copia) {
+        if ((Preguntar 'La copia está en marcha. Si la paras, la imagen quedará incompleta y no servirá. ¿Parar?' 'YesNo' 'Warning') -ne 'Yes') { return }
+        $UI.Copia.Puente.Parada = $true; $UI.CBoton.Enabled = $false; Escribir-Copia 'Parando…'
+        & "$env:SystemRoot\System32\wbadmin.exe" stop job -quiet | Out-Null
+        return
+    }
+    if ($SinVelocidad) { [void](Preguntar 'En modo simulación no se copia nada. Pasa a modo real en el optimizador y vuelve a abrir esta ventana.'); return }
+    $o = Get-Ocupado
+    if ($o) { [void](Preguntar "Espera a que termine $o."); return }
+    $d = Get-DiscoActual
+    if (-not $d) { [void](Preguntar 'No hay ningún disco elegido.'); return }
+    if ($UI.CDestino.SelectedIndex -lt 0) { [void](Preguntar 'Conecta otro disco con formato NTFS y pulsa Actualizar.'); return }
+    $programa = "$env:SystemRoot\System32\wbadmin.exe"
+    if (-not (Test-Path -LiteralPath $programa)) { [void](Preguntar 'Este Windows no trae la herramienta de copia (wbadmin). No se hizo nada.' 'OK' 'Warning'); return }
+    $u = $UI.CUnidades[$UI.CDestino.SelectedIndex]; $letra = $u.Name.Substring(0, 1)
+    $motivo = Test-DestinoCopia $d.Lectura $letra $u.DriveFormat $u.AvailableFreeSpace (Test-Path -LiteralPath "${letra}:\WindowsImageBackup")
+    if ($motivo) { [void](Preguntar $motivo 'OK' 'Warning'); return }
+    $texto = "Se va a guardar en ${letra}: una imagen completa de $($d.Lectura.Modelo).`n`nOcupará unos {0:N1} GB y puede tardar bastante. No se borra ni se formatea ${letra}:, y el disco original no cambia.`n`nNo apagues el equipo ni desconectes el disco. ¿Empezar?" -f ((Get-TamanoCopia $d.Lectura) / 1GB)
+    if ((Preguntar $texto 'YesNo' 'Warning') -ne 'Yes') { return }
+    $orden = @(Get-OrdenCopia $d.Lectura $letra $env:SystemDrive)
+    $puente = [hashtable]::Synchronized(@{ Salida = (New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'); Codigo = $null; Parada = $false })
+    $ps = [powershell]::Create()
+    [void]$ps.AddScript({
+        param($Programa, $Orden, $Puente)
+        & $Programa @Orden | ForEach-Object { if ("$_".Trim()) { $Puente.Salida.Enqueue("$_".Trim()) } }
+        $Puente.Codigo = $LASTEXITCODE
+    }.ToString()).AddArgument($programa).AddArgument($orden).AddArgument($puente)
+    $UI.CLog.Clear(); Escribir-Copia "Copiando $($d.Lectura.Modelo) a ${letra}:"
+    Anotar-Pulso 'INICIO' "copia completa de $($d.Lectura.Modelo) a ${letra}:"
+    $UI.Copia = @{ Ps = $ps; Puente = $puente; Letra = $letra; Modelo = $d.Lectura.Modelo; Espera = $ps.BeginInvoke() }
+    $UI.CBoton.Text = 'Parar la copia'
+}
+
+function Seguir-Copia {
+    $c = $UI.Copia; $x = ''; $acabo = $c.Espera.IsCompleted; $n = 0
+    while ($n -lt 50 -and $c.Puente.Salida.TryDequeue([ref]$x)) { Escribir-Copia $x; $n++ }
+    if (-not $acabo -or -not $c.Puente.Salida.IsEmpty) { return }
+    $UI.Copia = $null; $UI.CBoton.Text = 'Hacer la copia'; $UI.CBoton.Enabled = $true
+    $fallo = ''
+    try { [void]$c.Ps.EndInvoke($c.Espera) } catch { $fallo = $_.Exception.GetBaseException().Message } finally { $c.Ps.Dispose() }
+    # Solo se da por buena si Windows dice que terminó bien Y la imagen está en el destino.
+    $imagen = @()
+    try { $imagen = @(Get-ChildItem -LiteralPath "$($c.Letra):\WindowsImageBackup" -Recurse -File -Force | Where-Object { $_.Extension -match '^\.vhdx?$' }) } catch { if (-not $fallo) { $fallo = $_.Exception.Message } }
+    if ($c.Puente.Parada) { Escribir-Copia 'Copia parada. La imagen está incompleta y no sirve para recuperar.' 'Precaución'; Anotar-Pulso 'CANCELADO' 'copia completa del disco' }
+    elseif ($c.Puente.Codigo -eq 0 -and $imagen.Count) {
+        Escribir-Copia "Copia terminada en $($c.Letra):\WindowsImageBackup. No cambies el nombre de esa carpeta si quieres recuperarla." 'Bueno'
+        Escribir-Copia 'Para recuperar: arranca con un USB de Windows > Reparar el equipo > Recuperación de imagen del sistema. Recuperar SÍ borra el disco donde se restaura.'
+        Anotar-Pulso 'HECHO' "copia completa de $($c.Modelo) en $($c.Letra):"
+    } else {
+        $m = "La copia FALLÓ (código $(Texto-Dato $c.Puente.Codigo)). $fallo Lee los mensajes de arriba; no cuentes con esa imagen."
+        Escribir-Copia $m 'Malo'; Anotar-Pulso 'ERROR' "copia completa: $m"
+    }
+    Mostrar-Copia
+}
+
+# -------------------------------------------------------------- Página: Clonar
+
+function New-PaginaClonar {
+    $r = New-Rejilla @(222, 84, '100%') @('100%')
+    $c = New-Tarjeta 'Clonar Windows a otro disco' {
+        param($g, $c)
+        $t = 'Copia Windows, programas y archivos a otro disco y lo prepara para arrancar. BORRA TODO lo que tenga el disco nuevo. El original no se borra.'
+        Dibujar-Texto $g $t $UI.Tema.Normal $UI.Tema.Texto 16 40 ($c.ClientSize.Width - 32) 44 'Left, WordBreak, EndEllipsis'
+    }
+    $c.Padding = New-Object Windows.Forms.Padding -ArgumentList 14, 90, 12, 8
+    $f = New-Fila
+    $UI.KDestino = New-Lista @() 400
+    Add-Campo $f 'Disco nuevo (se borrará entero)' $UI.KDestino
+    $UI.KEstilo = New-Lista @('MBR (equipos con BIOS)', 'GPT (equipos con UEFI)') 330
+    Add-Campo $f 'Formato de arranque' $UI.KEstilo
+    $UI.KBoton = New-Boton 'Clonar' $true
+    $UI.KBoton.Width = 150; $UI.KBoton.Margin = New-Object Windows.Forms.Padding -ArgumentList 2, 10, 16, 0
+    $UI.KBoton.Add_Click({ try { Pulsar-Clon } catch { Avisar-Error $_ 'Al clonar'; [void](Preguntar "No se pudo empezar. No se ha borrado nada.`n`n$($UI.UltimoError)" 'OK' 'Error') } })
+    $UI.KAmpliar = New-Object Windows.Forms.CheckBox
+    $UI.KAmpliar.Text = 'Dar a C: todo el espacio que sobre en el disco nuevo'; $UI.KAmpliar.Checked = $true; $UI.KAmpliar.Font = $UI.Tema.Normal
+    $UI.KAmpliar.Size = New-Object Drawing.Size -ArgumentList 420, 28; $UI.KAmpliar.Margin = New-Object Windows.Forms.Padding -ArgumentList 0, 16, 0, 0
+    $f.Controls.Add($UI.KBoton); $f.Controls.Add($UI.KAmpliar)
+    $c.Controls.Add($f)
+    $r.Controls.Add($c, 0, 0)
+    $UI.KAvance = New-Tarjeta '' {
+        param($g, $c)
+        $w = $c.ClientSize.Width - 32
+        Dibujar-Texto $g $UI.KTexto $UI.Tema.Normal $UI.Tema.Texto 16 14 $w 24
+        Dibujar-Caja $g 16 48 $w 8 4 $UI.Tema.Pista $null
+        if ($UI.KProgreso -gt 0) { Dibujar-Caja $g 16 48 ($w * $UI.KProgreso / 100) 8 4 $UI.Tema.Acento $null }
+    }
+    $r.Controls.Add($UI.KAvance, 0, 1)
+    $m = New-Tarjeta 'Avance' $null
+    $m.Padding = New-Object Windows.Forms.Padding -ArgumentList 16, 42, 12, 12
+    $UI.KLog = New-Object Windows.Forms.RichTextBox
+    $UI.KLog.Dock = 'Fill'; $UI.KLog.ReadOnly = $true; $UI.KLog.BorderStyle = 'None'; $UI.KLog.BackColor = $UI.Tema.Tarjeta
+    $UI.KLog.Font = $UI.Tema.Normal; $UI.KLog.AccessibleName = 'Avance del clonado'
+    $m.Controls.Add($UI.KLog)
+    $r.Controls.Add($m, 0, 2)
+    $UI.KArranque = Get-Arranque
+    if ((Get-FormatoRecomendado $UI.KArranque) -eq 'GPT') { $UI.KEstilo.SelectedIndex = 1 }
+    if ($UI.KArranque -eq 0) { $UI.KTexto = 'No se pudo saber si este equipo arranca en modo BIOS o UEFI. Compruébalo antes de elegir.' }
+    else { $UI.KTexto = "Este equipo ha arrancado en modo $(@('', 'BIOS', 'UEFI')[$UI.KArranque]). Formato recomendado: $(Get-FormatoRecomendado $UI.KArranque)." }
+    return $r
+}
+
+function Poner-Clon($Texto, $Progreso) { $UI.KTexto = $Texto; $UI.KProgreso = $Progreso; $UI.KAvance.Refresh() }
+
+function Mostrar-Clonar {
+    if ($UI.Clon) { return }
+    $antes = "$($UI.KDestino.SelectedItem)"
+    $UI.KDiscos = @($UI.Discos | Where-Object { $null -ne $_.Lectura.Numero -and @($_.Lectura.Letras) -notcontains "$env:SystemDrive".TrimEnd(':') })
+    $UI.KDestino.Items.Clear(); $k = -1
+    foreach ($d in $UI.KDiscos) {
+        $t = "Disco $($d.Lectura.Numero): $($d.Lectura.Modelo), $(Texto-Tamano $d.Lectura.Tamano)"
+        [void]$UI.KDestino.Items.Add($t); if ($t -eq $antes) { $k = $UI.KDestino.Items.Count - 1 }
+    }
+    $UI.KDestino.SelectedIndex = $k        # nunca se elige solo un disco que se va a borrar
+}
+
+function Pedir-Frase($Texto, $Frase) {
+    # Ventana que obliga a escribir la frase exacta. Devuelve verdadero solo si coincide.
+    $v = New-Object Windows.Forms.Form
+    $v.Text = 'Confirmar el borrado'; $v.StartPosition = 'CenterParent'; $v.FormBorderStyle = 'FixedDialog'; $v.MaximizeBox = $false; $v.MinimizeBox = $false
+    $v.ClientSize = New-Object Drawing.Size -ArgumentList 600, 470; $v.BackColor = $UI.Tema.Tarjeta; $v.Font = $UI.Tema.Normal
+    $e = New-Object Windows.Forms.TextBox
+    $e.Multiline = $true; $e.ReadOnly = $true; $e.ScrollBars = 'Vertical'; $e.BorderStyle = 'None'; $e.BackColor = $UI.Tema.Tarjeta; $e.TabStop = $false
+    $e.Text = $Texto.Replace("`n", "`r`n"); $e.Location = New-Object Drawing.Point -ArgumentList 18, 16; $e.Size = New-Object Drawing.Size -ArgumentList 564, 330
+    $p = New-Object Windows.Forms.Label
+    $p.Text = "Para borrar el disco nuevo y clonar, escribe: $Frase"; $p.Font = $UI.Tema.Negrita; $p.Location = New-Object Drawing.Point -ArgumentList 18, 356; $p.Size = New-Object Drawing.Size -ArgumentList 564, 22
+    $x = New-Object Windows.Forms.TextBox
+    $x.Location = New-Object Drawing.Point -ArgumentList 18, 382; $x.Width = 300; $x.AccessibleName = 'Frase de confirmación'
+    $si = New-Boton 'Borrar y clonar' $true; $si.Location = New-Object Drawing.Point -ArgumentList 270, 420; $si.DialogResult = 'OK'
+    $no = New-Boton 'Cancelar' $false; $no.Location = New-Object Drawing.Point -ArgumentList 432, 420; $no.DialogResult = 'Cancel'
+    foreach ($c in $e, $p, $x, $si, $no) { $v.Controls.Add($c) }
+    $v.CancelButton = $no; $v.ActiveControl = $x
+    try { return ("$($v.ShowDialog($UI.Form))" -eq 'OK' -and $x.Text.Trim() -ceq $Frase) } finally { $v.Dispose() }
+}
+
+function Get-Ocupado {
+    # Qué trabajo está en marcha, para no mezclar dos.
+    if ($UI.Clon) { return 'el clonado' }
+    if ($UI.Crea) { return 'la creación de la partición' }
+    if ($UI.Copia) { return 'la copia del disco' }
+    if ($UI.Motor) { return 'la prueba de velocidad' }
+    if ($UI.Escaner) { return 'la revisión de superficie' }
+    if ($UI.Lectura -or $UI.Archivos) { return 'la lectura en curso' }
+}
+
+function Pulsar-Clon {
+    if ($UI.Clon) {
+        if ((Preguntar 'Si paras ahora, el disco nuevo quedará incompleto y no arrancará. El original no se ha tocado. ¿Parar?' 'YesNo' 'Warning') -ne 'Yes') { return }
+        if (-not $UI.Clon) { return }
+        $UI.Clon.Puente.Parada = $true; $m = $UI.Clon.Puente.Motor; if ($m) { $m.Cancelar() }
+        $UI.KBoton.Enabled = $false; Poner-Clon 'Parando…' $UI.KProgreso
+        return
+    }
+    $o = Get-Ocupado
+    if ($o) { [void](Preguntar "Espera a que termine $o."); return }
+    if ($UI.KDestino.SelectedIndex -lt 0) { [void](Preguntar 'Conecta el disco nuevo, pulsa Actualizar y elígelo en la lista.'); return }
+    $estilo = @('MBR', 'GPT')[$UI.KEstilo.SelectedIndex]
+    $origen = Get-OrigenClon; $destino = Get-FichaDisco $UI.KDiscos[$UI.KDestino.SelectedIndex].Lectura.Numero
+    $plan = Get-PlanClon $origen $destino $estilo ([bool]$UI.KAmpliar.Checked)
+    if (-not $plan.Vale) { [void](Preguntar "$($plan.Motivo)`n`nNo se ha borrado nada." 'OK' 'Warning'); return }
+    $tiene = @($destino.Particiones | Where-Object { $_.Letra } | ForEach-Object { '  {0}: {1} {2}, {3:N1} GB ocupados' -f $_.Letra, $_.Etiqueta, $_.Sistema, ($_.Usado / 1GB) })
+    if (-not $tiene.Count) { $tiene = @("  No tiene unidades con letra ($(@($destino.Particiones).Count) particiones).") }
+    $texto = "ORIGINAL (solo se lee)`n  Disco $($origen.Numero): $($origen.Modelo), $(Texto-Tamano $origen.Tamano)`n`nSE BORRARÁ TODO, SIN VUELTA ATRÁS`n  Disco $($destino.Numero): $($destino.Modelo), $(Texto-Tamano $destino.Tamano)`n$($tiene -join "`n")`n`nQUEDARÁ ASÍ, EN FORMATO $estilo`n  $(@(Get-TextoPlan $plan) -join "`n  ")"
+    $aviso = Get-AvisoFormato $estilo $UI.KArranque
+    if ($aviso) { $texto += "`n`n$aviso" }
+    $texto += "`n`nPuede tardar horas. Deja el cargador puesto, cierra los programas y no desconectes ningún disco."
+    if ($SinVelocidad) { [void](Preguntar "SIMULACIÓN: no se hace nada. En modo real pasaría esto:`n`n$texto"); return }
+    if (-not (Pedir-Frase $texto (Get-FraseClon $destino))) { [void](Preguntar 'No se escribió la frase exacta. No se ha borrado nada.'); return }
+    $puente = [hashtable]::Synchronized(@{ Cola = (New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'); Motor = $null; Paso = 'Empezando…'; Parada = $false; Resultado = $null; Error = ''; Borrado = $false; Avisos = @() })
+    $ps = [powershell]::Create()
+    [void]$ps.AddScript({ param($Ruta, $Plan, $Puente) . $Ruta; Invoke-Clonado $Plan $Puente }.ToString()).AddArgument((Join-Path (Split-Path $PulsoRuta) 'Clonador.ps1')).AddArgument($plan).AddArgument($puente)
+    $UI.KLog.Clear(); Escribir-Copia "De $($origen.Modelo) a $($destino.Modelo), formato $estilo" $null $UI.KLog
+    Anotar-Pulso 'INICIO' "clonado de $($origen.Modelo) a $($destino.Modelo) (disco $($destino.Numero)), $estilo"
+    $UI.KReloj = [Diagnostics.Stopwatch]::StartNew(); $UI.KBoton.Text = 'Parar'
+    $UI.Clon = @{ Ps = $ps; Puente = $puente; Modelo = $destino.Modelo; Espera = $ps.BeginInvoke() }
+}
+
+function Seguir-Clon {
+    $k = $UI.Clon; $p = $k.Puente; $x = ''; $acabo = $k.Espera.IsCompleted
+    while ($p.Cola.TryDequeue([ref]$x)) { Escribir-Copia $x $(if ($x -like 'AVISO*') { 'Precaución' }) $UI.KLog }
+    if (-not $acabo) {
+        if (-not $UI.KBoton.Enabled) { return }
+        $m = $p.Motor
+        if ($m -and $m.Total -gt 0) {
+            $queda = ''
+            if ($m.MBs -gt 0 -and $m.Hechos -gt 200MB) { $queda = ', faltan unos {0:N0} minutos de este paso' -f [Math]::Ceiling(($m.Total - $m.Hechos) / 1e6 / $m.MBs / 60) }
+            Poner-Clon ('{0} {1:N1} de {2:N1} GB, {3:N0} MB/s{4}' -f $(if ($m.Fase -eq 'comprobando') { 'Comprobando' } else { 'Copiando' }), ($m.Hechos / 1GB), ($m.Total / 1GB), $m.MBs, $queda) (100.0 * $m.Hechos / $m.Total)
+        } elseif ($UI.KTexto -ne $p.Paso) { Poner-Clon $p.Paso 0 }
+        return
+    }
+    $UI.Clon = $null; $UI.KBoton.Text = 'Clonar'; $UI.KBoton.Enabled = $true; $fallo = "$($p.Error)"
+    try { [void]$k.Ps.EndInvoke($k.Espera) } catch { if (-not $fallo) { $fallo = $_.Exception.GetBaseException().Message } } finally { $k.Ps.Dispose() }
+    $como = 'El disco nuevo no se llegó a borrar.'
+    if ($p.Borrado) { $como = 'El disco nuevo ha quedado incompleto: no lo uses. Puedes volver a clonar encima. El original no se ha borrado.' }
+    if ($p.Resultado -eq 'hecho') {
+        Poner-Clon ('Clonado. Tiempo: {0:N0} min. Falta comprobar que arranca.' -f [Math]::Ceiling($UI.KReloj.Elapsed.TotalMinutes)) 100
+        Escribir-Copia 'Los datos copiados coinciden con el original y el arranque está preparado.' 'Bueno' $UI.KLog
+        Escribir-Copia 'Ahora apaga el equipo, deja conectado solo el disco nuevo y comprueba que arranca. No borres el original hasta verlo funcionar.' $null $UI.KLog
+        Anotar-Pulso 'HECHO' "clonado en $($k.Modelo)"
+    } elseif ($p.Resultado -eq 'parado') {
+        Poner-Clon 'Parado por ti.' 0; Escribir-Copia "Parado por ti. $como" 'Precaución' $UI.KLog; Anotar-Pulso 'CANCELADO' "clonado en $($k.Modelo). $como"
+    } else {
+        Poner-Clon 'El clonado FALLÓ.' 0; Escribir-Copia "El clonado FALLÓ: $(Texto-Dato $fallo) $como" 'Malo' $UI.KLog; Anotar-Pulso 'ERROR' "clonado: $fallo $como"
+    }
+    if ($p.Borrado) { Iniciar-Lectura }
+}
+
+function Pulsar-Crear {
+    $o = Get-Ocupado; $d = Get-DiscoActual; $p = $UI.PPlan
+    if ($o) { [void](Preguntar "Espera a que termine $o."); return }
+    if (-not $d -or -not $p -or $null -eq $d.Lectura.Numero) { [void](Preguntar 'No hay ningún disco elegido.'); return }
+    if (-not $p.Cabe) { [void](Preguntar "$($p.Motivo)`n`nEste programa solo crea particiones en espacio sin asignar: no reduce ni borra las que ya existen." 'OK' 'Warning'); return }
+    $texto = "Se va a crear en el disco $($d.Lectura.Numero), $($d.Lectura.Modelo), una partición NTFS vacía de {0:N0} MB ({1:N0} bytes exactos).`n`nSolo usa espacio sin asignar; las particiones que ya tienes no se tocan." -f $p.MB, $p.Bytes
+    if ($SinVelocidad) { [void](Preguntar "SIMULACIÓN: no se hace nada.`n`n$texto"); return }
+    if ((Preguntar "$texto`n`n¿Crearla?" 'YesNo' 'Warning') -ne 'Yes') { return }
+    $ficha = Get-FichaDisco $d.Lectura.Numero
+    if ($ficha.Tamano -ne $d.Lectura.Tamano) { [void](Preguntar 'El disco ha cambiado. Pulsa Actualizar. No se hizo nada.' 'OK' 'Warning'); return }
+    $ps = [powershell]::Create()
+    [void]$ps.AddScript({ param($Ruta, $Ficha, $Inicio, $Bytes) . $Ruta; New-ParticionLibre $Ficha $Inicio $Bytes 'Datos' }.ToString()).AddArgument((Join-Path (Split-Path $PulsoRuta) 'Clonador.ps1')).AddArgument($ficha).AddArgument($p.Inicio).AddArgument($p.Bytes)
+    Anotar-Pulso 'INICIO' "crear partición de $($p.MB) MB en $($d.Lectura.Modelo)"
+    $UI.PBoton.Enabled = $false; $UI.Estado.Text = 'Creando la partición…'
+    $UI.Crea = @{ Ps = $ps; Espera = $ps.BeginInvoke() }
+}
+
+function Terminar-Crear {
+    $k = $UI.Crea; $UI.Crea = $null; $UI.PBoton.Enabled = $true; $r = $null; $m = ''
+    try { $r = @($k.Ps.EndInvoke($k.Espera))[0] } catch { $m = $_.Exception.GetBaseException().Message } finally { $k.Ps.Dispose() }
+    if ($r -and -not $m) {
+        $UI.Estado.Text = 'Partición creada: {0}: con {1:N0} bytes.' -f $r.Letra, $r.Tamano
+        Anotar-Pulso 'HECHO' $UI.Estado.Text; [void](Preguntar $UI.Estado.Text)
+    } else {
+        $UI.Estado.Text = 'No se completó la partición.'
+        Anotar-Pulso 'ERROR' "crear partición: $m"; [void](Preguntar "No se completó.`n`n$m" 'OK' 'Error')
+    }
+    Iniciar-Lectura
+}
+
+# ---------------------------------------------------------- Página: Superficie
+
+$PulsoColumnas = 48; $PulsoFilas = 12
+
+function New-PaginaSuperficie {
+    $r = New-Rejilla @(96, '56%', '44%') @('100%')
+    $c = New-Tarjeta '' {
+        param($g, $c)
+        $x = 366; $w = $c.ClientSize.Width - $x - 16
+        Dibujar-Texto $g $UI.STexto $UI.Tema.Normal $UI.Tema.Texto $x 12 $w 42 'Left, WordBreak, EndEllipsis'
+        Dibujar-Caja $g $x 62 $w 8 4 $UI.Tema.Pista $null
+        if ($UI.SProgreso -gt 0) { Dibujar-Caja $g $x 62 ($w * $UI.SProgreso / 100) 8 4 $UI.Tema.Acento $null }
+    }
+    $c.Padding = New-Object Windows.Forms.Padding -ArgumentList 14, 14, 0, 0
+    $f = New-Fila
+    $f.Dock = 'Left'; $f.Width = 345; $f.WrapContents = $false
+    $UI.STipo = New-Lista @('Rápida (una muestra)', 'Completa (todo el disco)') 184
+    Add-Campo $f 'Revisión' $UI.STipo
+    $UI.SBoton = New-Boton 'Revisar' $true
+    $UI.SBoton.Width = 130; $UI.SBoton.Margin = New-Object Windows.Forms.Padding -ArgumentList 0, 18, 0, 0
+    $UI.SBoton.Add_Click({ try { Pulsar-Superficie } catch { Avisar-Error $_ 'Al revisar la superficie'; [void](Preguntar "No se pudo empezar.`n`n$($UI.UltimoError)" 'OK' 'Error') } })
+    $f.Controls.Add($UI.SBoton)
+    $c.Controls.Add($f)
+    $UI.SAvance = $c
+    $r.Controls.Add($c, 0, 0)
+
+    $UI.SCuadro = New-Tarjeta 'Mapa del disco' {
+        param($g, $c)
+        $s = Get-Superficie; $mapa = @(); $cuenta = @(0, 0, 0, 0)
+        if ($s) { $mapa = $s.Mapa; $cuenta = @($s.Bien, $s.Lentos, $s.Inestables, $s.Ilegibles) }
+        $w = [Math]::Floor(($c.ClientSize.Width - 32) / $PulsoColumnas); $h = [Math]::Floor(($c.ClientSize.Height - 82) / $PulsoFilas)
+        if ($w -lt 3 -or $h -lt 3) { return }
+        $brochas = @($UI.Tema.Pista) + $UI.SColores | ForEach-Object { New-Object Drawing.SolidBrush -ArgumentList $_ }
+        # Se pintan tramos seguidos del mismo color: mucho más rápido que cuadro a cuadro.
+        for ($y = 0; $y -lt $PulsoFilas; $y++) {
+            $desde = 0; $color = -1
+            for ($x = 0; $x -le $PulsoColumnas; $x++) {
+                $n = -2; $i = $y * $PulsoColumnas + $x
+                if ($x -lt $PulsoColumnas) { $n = 0; if ($i -lt $mapa.Length) { $n = [int]$mapa[$i] } }
+                if ($n -ne $color) {
+                    if ($color -ge 0) { $g.FillRectangle($brochas[$color], [int](16 + $desde * $w), [int](44 + $y * $h), [int](($x - $desde) * $w), [int]$h) }
+                    $desde = $x; $color = $n
+                }
+            }
+        }
+        $l = New-Object Drawing.Pen -ArgumentList $UI.Tema.Tarjeta, ([single]2)
+        for ($x = 1; $x -lt $PulsoColumnas; $x++) { $g.DrawLine($l, [single](16 + $x * $w), [single]44, [single](16 + $x * $w), [single](44 + $PulsoFilas * $h)) }
+        for ($y = 1; $y -lt $PulsoFilas; $y++) { $g.DrawLine($l, [single]16, [single](44 + $y * $h), [single](16 + $PulsoColumnas * $w), [single](44 + $y * $h)) }
+        $l.Dispose()
+        $x = 16; $y = $c.ClientSize.Height - 30; $k = 1
+        foreach ($n in 'Bien', 'Lentos', 'Inestables', 'Ilegibles') {
+            $g.FillRectangle($brochas[$k], [int]$x, [int]($y + 4), 12, 12)
+            Dibujar-Texto $g ('{0}: {1:N0}' -f $n, $cuenta[$k - 1]) $UI.Tema.Pequena $UI.Tema.Texto ($x + 17) $y 135 20
+            $x += 155; $k++
+        }
+        foreach ($b in $brochas) { $b.Dispose() }
+    }
+    $r.Controls.Add($UI.SCuadro, 0, 1)
+
+    $z = New-Tarjeta 'Zonas vulnerables' $null
+    $z.Padding = New-Object Windows.Forms.Padding -ArgumentList 12, 42, 12, 10
+    $UI.TablaZonas = New-Tabla @(@('Estado', 48, $false), @('Sector', 70, $true), @('Posición', 60, $true), @('Tamaño', 50, $true), @('Unidad', 55, $false), @('Archivo afectado', 190, $false))
+    $UI.TablaZonas.AccessibleName = 'Zonas vulnerables'
+    $z.Controls.Add($UI.TablaZonas)
+    $r.Controls.Add($z, 0, 2)
+    return $r
+}
+
+function Get-Superficie {
+    # El mapa solo se muestra con el disco al que pertenece.
+    $d = Get-DiscoActual
+    if ($UI.SResultado -and $d -and $d.Lectura.Huella -eq $UI.SHuella) { return $UI.SResultado }
+    return $null
+}
+
+function Poner-Superficie($Texto, $Progreso) { $UI.STexto = $Texto; $UI.SProgreso = $Progreso; $UI.SAvance.Refresh() }
+
+function New-Escaner($Numero, [bool]$Completa) { Cargar-Nativo; return (New-Object PulsoDisco.Escaner -ArgumentList $Numero, $Completa, ($PulsoColumnas * $PulsoFilas)) }
+
+function Pulsar-Superficie {
+    if ($UI.Escaner) { $UI.Escaner.Cancelar(); $UI.SBoton.Enabled = $false; Poner-Superficie 'Parando…' $UI.SProgreso; return }
+    $o = Get-Ocupado
+    if ($o) { [void](Preguntar "Espera a que termine $o."); return }
+    $d = Get-DiscoActual
+    if (-not $d -or $null -eq $d.Lectura.Numero) { [void](Preguntar 'No hay ningún disco que se pueda revisar.'); return }
+    $completa = $UI.STipo.SelectedIndex -eq 1
+    $texto = "Se va a LEER el disco $($d.Lectura.Modelo). No se escribe ni se cambia nada en él.`n`n"
+    if ($completa) { $texto += "La revisión completa lee todo el disco. Puede tardar desde varios minutos hasta horas; puedes pararla cuando quieras.`n`n" }
+    else { $texto += "La rápida lee solo una muestra repartida: si no encuentra nada, no demuestra que todo esté bien.`n`n" }
+    if ($d.Evaluacion.Estado -eq 'Malo') { $texto += "ATENCIÓN: este disco ya muestra señales de fallo. Leerlo entero lo fuerza más. Copia antes tus archivos.`n`n" }
+    if ((Preguntar ($texto + '¿Empezar?') 'YesNo' $(if ($d.Evaluacion.Estado -eq 'Malo') { 'Warning' } else { 'Information' })) -ne 'Yes') { return }
+    $m = New-Escaner $d.Lectura.Numero $completa
+    $UI.SContexto = @{ Lectura = $d.Lectura; Completa = $completa }
+    $UI.SReloj = [Diagnostics.Stopwatch]::StartNew(); $UI.SVuelta = 0
+    $UI.SArchivos = @{}; $UI.SHuella = $d.Lectura.Huella
+    Anotar-Pulso 'INICIO' "revisión de superficie (solo lectura) de $($d.Lectura.Modelo)"
+    $m.Iniciar()
+    $UI.Escaner = $m; $UI.SResultado = $m; $UI.SBoton.Text = 'Parar'
+    Mostrar-Zonas
+}
+
+function Seguir-Superficie {
+    $m = $UI.Escaner; $estado = $m.Estado
+    if ($estado -eq 'en curso' -or $estado -eq 'nuevo') {
+        $UI.SVuelta++
+        if ($UI.SVuelta % 4 -ne 0 -or -not $UI.SBoton.Enabled) { return }   # una vez por segundo
+        $pc = 0; $queda = ''
+        if ($m.Total -gt 0) { $pc = 100.0 * $m.Hechos / $m.Total }
+        if ($pc -ge 2) {
+            $s = $UI.SReloj.Elapsed.TotalSeconds * (100 - $pc) / $pc
+            if ($s -ge 90) { $queda = ', faltan unos {0:N0} minutos' -f ($s / 60) } else { $queda = ', falta poco' }
+        }
+        Poner-Superficie ('Leyendo: {0:N0} %{1}. {2:N0} MB/s de media.' -f $pc, $queda, $m.MBs) $pc
+        $UI.SCuadro.Refresh()
+        return
+    }
+    $UI.Escaner = $null; $UI.SBoton.Text = 'Revisar'; $UI.SBoton.Enabled = $true
+    $l = $UI.SContexto.Lectura; $zonas = @($m.Zonas); $malas = @($zonas | Where-Object { $_.Clase -eq 4 })
+    if ($estado -eq 'error') {
+        $motivo = $m.Error
+        Poner-Superficie "La revisión FALLÓ: $motivo" 0
+        Anotar-Pulso 'ERROR' "revisión de superficie: $motivo"
+        if (-not $UI.Cerrar) { [void](Preguntar "La revisión no se pudo terminar.`n`n$motivo`n`nPara leer el disco entero hace falta abrir el programa como administrador (Abrir_Optimizador.bat)." 'OK' 'Error') }
+        $UI.SCuadro.Refresh(); Mostrar-Zonas
+        return
+    }
+    $registro = New-RegistroSuperficie $l $m $UI.SContexto.Completa
+    if ($estado -eq 'cancelado' -and $malas.Count -eq 0) { Poner-Superficie ("Parada por ti: " + (Texto-Superficie $registro) + '. No se guarda.') $registro.Porcentaje }
+    else {
+        Guardar-Historial $registro; $UI.Historial = @(Leer-Historial)
+        $inicio = 'Terminada'
+        if ($estado -eq 'cancelado') { $inicio = 'Parada por ti' }
+        if ($estado -eq 'detenido') { $inicio = 'Se paró sola: hay demasiadas zonas ilegibles y seguir forzaría el disco. Copia ya tus archivos' }
+        Poner-Superficie "${inicio}: $(Texto-Superficie $registro)." $registro.Porcentaje
+        Anotar-Pulso 'HECHO' "revisión de superficie: $(Texto-Superficie $registro)"
+        foreach ($d in $UI.Discos) { if ($d.Lectura.Huella -eq $l.Huella) { $d.Evaluacion = Evaluar-Disco $d.Lectura } }
+        Poner-Selector
+        Mostrar-Todo
+    }
+    $UI.SCuadro.Refresh(); Mostrar-Zonas
+    if ($malas.Count -and -not $UI.Cerrar) { Iniciar-Archivos $malas $l }
+}
+
+function Iniciar-Archivos($Malas, $L) {
+    # Averigua qué archivos ocupan las zonas ilegibles. En otro hilo: puede tardar.
+    $ps = [powershell]::Create()
+    [void]$ps.AddScript({ param($Ruta, $Zonas, $Particiones) . $Ruta -SoloFunciones; Buscar-ArchivosDanados $Zonas $Particiones }.ToString()).AddArgument($PulsoRuta).AddArgument(@($Malas | ForEach-Object { [pscustomobject]@{ Desde = $_.Desde } })).AddArgument(@($L.Ficha.Particiones))
+    $UI.Archivos = @{ Ps = $ps; Espera = $ps.BeginInvoke() }
+    $UI.Estado.Text = 'Buscando qué archivos están en las zonas ilegibles…'
+}
+
+function Terminar-Archivos {
+    $a = $UI.Archivos; $UI.Archivos = $null
+    try {
+        foreach ($x in @($a.Ps.EndInvoke($a.Espera))) { $UI.SArchivos["$($x.Desde)"] = $x.Texto }
+        $UI.Estado.Text = 'Búsqueda de archivos terminada. Mira la lista de zonas vulnerables.'
+    } finally { $a.Ps.Dispose() }
+    Mostrar-Zonas
+}
+
+function Mostrar-Zonas {
+    $t = $UI.TablaZonas; $t.Rows.Clear()
+    $m = Get-Superficie
+    if (-not $m) { return }
+    $l = $UI.SContexto.Lectura; $parts = @()
+    if ($l.Ficha) { $parts = @($l.Ficha.Particiones) }
+    foreach ($z in @($m.Zonas | Sort-Object @{ Expression = 'Clase'; Descending = $true }, Desde | Select-Object -First 200)) {
+        $archivo = '-'
+        if ($z.Clase -eq 4) { $archivo = 'Buscando…'; if ($UI.SArchivos.ContainsKey("$($z.Desde)")) { $archivo = $UI.SArchivos["$($z.Desde)"] } elseif (-not $UI.Archivos -and -not $UI.Escaner -and $UI.SArchivos.Count) { $archivo = 'sin consultar' } }
+        $i = $t.Rows.Add([object[]]@($PulsoClases[[int]$z.Clase], ('{0:N0}' -f [Math]::Floor($z.Desde / $m.Sector)), ('{0:N2} GB' -f ($z.Desde / 1e9)), ('{0:N0} KiB' -f ($z.Bytes / 1KB)), (Get-UbicacionZona $z.Desde $parts).Nombre, $archivo))
+        if ($z.Clase -eq 4) { $t.Rows[$i].DefaultCellStyle.ForeColor = $UI.Tema.Estados['Malo'] }
+        elseif ($z.Clase -eq 3) { $t.Rows[$i].DefaultCellStyle.ForeColor = $UI.Tema.Estados['Precaución'] }
+    }
+}
+
 # ----------------------------------------------------------- Página: Velocidad
 
 function New-PaginaVelocidad {
@@ -1397,6 +2717,8 @@ function Mostrar-Unidades {
 function Pulsar-Velocidad {
     if ($UI.Motor) { $UI.Motor.Cancelar(); $UI.VBoton.Enabled = $false; Poner-Avance 'Cancelando y borrando el archivo temporal…' $UI.VProgreso; return }
     if ($SinVelocidad) { [void](Preguntar 'En modo simulación no se hace la prueba, porque escribe un archivo temporal. Pasa a modo real en el optimizador y vuelve a abrir esta ventana.'); return }
+    if ($UI.Clon -or $UI.Crea -or $UI.Copia) { [void](Preguntar "Espera a que termine $(Get-Ocupado)."); return }
+    if ($UI.Escaner) { [void](Preguntar 'Espera a que termine la revisión de superficie, o párala.'); return }
     if ($UI.Lectura) { [void](Preguntar 'Espera a que termine la lectura de los discos.'); return }
     if ($UI.VUnidad.SelectedIndex -lt 0) { throw 'No hay ninguna unidad disponible.' }
     $u = $UI.Unidades[$UI.VUnidad.SelectedIndex]
@@ -1545,7 +2867,7 @@ function Guardar-Avisos {
     if (-not (Test-Path -LiteralPath $PulsoCarpeta)) { New-Item -ItemType Directory -Path $PulsoCarpeta -Force | Out-Null }
     Set-Content -LiteralPath $PulsoAjustes -Value ($n | ConvertTo-Json) -Encoding UTF8
     $UI.Ajustes = $n
-    foreach ($d in $UI.Discos) { $d.Evaluacion = Unir-Cambios (Get-EstadoDisco $d.Lectura $n) $UI.Cambios[$d.Lectura.Huella] }
+    foreach ($d in $UI.Discos) { $d.Evaluacion = Evaluar-Disco $d.Lectura }
     Mostrar-Todo
     $UI.Estado.Text = 'Avisos guardados.'
 }
@@ -1559,6 +2881,7 @@ function Mostrar-Historial {
         [array]::Reverse($propios)
         foreach ($r in $propios) {
             if ($r.Clase -eq 'salud') { $tipo = 'Salud'; $texto = "$($r.Estado). $(Texto-Dato $r.Temperatura '{0} °C'), vida $(Texto-Dato $r.Vida '{0} %'), reasignados $(Texto-Dato $r.Reasignados), pendientes $(Texto-Dato $r.Pendientes)" }
+            elseif ($r.Clase -eq 'superficie') { $tipo = 'Superficie'; $texto = Texto-Superficie $r }
             else {
                 $tipo = 'Velocidad'; $m = @($r.Medidas)
                 $texto = "$($r.Ajuste): " + ((@($m | Select-Object -First 2) | ForEach-Object { '{0} {1:N0} MB/s' -f (Texto-Modo $_.Modo), $_.MBs }) -join ', ')
@@ -1573,7 +2896,7 @@ function Mostrar-Historial {
 
 function Iniciar-Lectura {
     # En otro hilo: consultar los discos puede tardar y la ventana no debe congelarse.
-    if ($UI.Lectura -or $UI.Motor) { return }
+    if ($UI.Lectura -or $UI.Motor -or $UI.Escaner -or $UI.Clon -or $UI.Crea) { return }
     $ps = [powershell]::Create()
     [void]$ps.AddScript({
         param($Ruta, $Primera)
@@ -1603,6 +2926,23 @@ function Terminar-Lectura {
     } finally { $l.Ps.Dispose() }
 }
 
+function Evaluar-Disco($L) {
+    return (Unir-Cambios (Get-EstadoDisco $L $UI.Ajustes (Get-UltimaSuperficie $UI.Historial $L.Huella)) $UI.Cambios[$L.Huella])
+}
+
+function Poner-Selector {
+    # Vuelve a escribir el estado de cada disco en la lista de arriba, sin cambiar el elegido.
+    $antes = $UI.Cargando; $i = $UI.Selector.SelectedIndex; $UI.Cargando = $true
+    try {
+        $UI.Selector.Items.Clear()
+        foreach ($d in $UI.Discos) {
+            $letras = ($d.Lectura.Letras | ForEach-Object { "${_}:" }) -join ' '
+            [void]$UI.Selector.Items.Add("$($d.Lectura.Modelo)  $letras  -  $($d.Evaluacion.Estado)")
+        }
+        if ($i -lt $UI.Selector.Items.Count) { $UI.Selector.SelectedIndex = $i }
+    } finally { $UI.Cargando = $antes }
+}
+
 function Aplicar-Lecturas($Lecturas) {
     $UI.Leido = $true
     $elegido = Get-DiscoActual
@@ -1616,18 +2956,15 @@ function Aplicar-Lecturas($Lecturas) {
         # El calor se olvida cuando pasa; los sectores que aumentaron se siguen mostrando.
         $UI.Cambios[$l.Huella] = @($previos | Where-Object { $_.Nivel -ne 'Aviso' }) + @($nuevos | Where-Object { $_.Nivel -eq 'Aviso' }) + @($ineditos | Where-Object { $_.Nivel -ne 'Aviso' })
         foreach ($x in $ineditos) { $graves += [pscustomobject]@{ Disco = $l.Modelo; Alerta = $x } }
-        $e = Unir-Cambios (Get-EstadoDisco $l $UI.Ajustes) $UI.Cambios[$l.Huella]
+        $e = Evaluar-Disco $l
         $discos.Add([pscustomobject]@{ Lectura = $l; Evaluacion = $e })
         $reg = New-RegistroSalud $l $e.Estado
         if (Test-GuardarSalud $reg $UI.Historial) { Guardar-Historial $reg; $UI.Historial = @($UI.Historial) + $reg }
     }
     $UI.Discos = $discos.ToArray()
     $UI.Cargando = $true
-    $UI.Selector.Items.Clear()
-    foreach ($d in $UI.Discos) {
-        $letras = ($d.Lectura.Letras | ForEach-Object { "${_}:" }) -join ' '
-        [void]$UI.Selector.Items.Add("$($d.Lectura.Modelo)  $letras  -  $($d.Evaluacion.Estado)")
-    }
+    $UI.Selector.SelectedIndex = -1
+    Poner-Selector
     if ($UI.Discos.Count) {
         $UI.Selector.SelectedIndex = 0
         for ($i = 0; $i -lt $UI.Discos.Count; $i++) {
@@ -1648,7 +2985,7 @@ function Aplicar-Lecturas($Lecturas) {
 }
 
 function Mostrar-Todo {
-    Mostrar-Avisos; Mostrar-Smart; Mostrar-Historial
+    Mostrar-Avisos; Mostrar-Riesgos; Mostrar-Zonas; Mostrar-Smart; Mostrar-Caracteristicas; Mostrar-Particiones; Mostrar-Copia; Mostrar-Clonar; Mostrar-Historial
     $UI.Form.Refresh()
 }
 
@@ -1685,9 +3022,14 @@ function Latido {
     $UI.EnLatido = $true
     try {
         if ($UI.Lectura -and $UI.Lectura.Espera.IsCompleted) { Terminar-Lectura }
+        if ($UI.Archivos -and $UI.Archivos.Espera.IsCompleted) { Terminar-Archivos }
+        if ($UI.Clon) { Seguir-Clon }
+        if ($UI.Crea -and $UI.Crea.Espera.IsCompleted) { Terminar-Crear }
+        if ($UI.Copia) { Seguir-Copia }
+        if ($UI.Escaner) { Seguir-Superficie }
         if ($UI.Motor) { Seguir-Velocidad }
         elseif ($UI.Cerrar) { $UI.Reloj.Stop(); $UI.Form.Close() }
-        elseif (-not $UI.Lectura -and $UI.Proxima -and (Get-Date) -ge $UI.Proxima) { Iniciar-Lectura }
+        elseif (-not $UI.Lectura -and -not $UI.Clon -and -not $UI.Crea -and $UI.Proxima -and (Get-Date) -ge $UI.Proxima) { Iniciar-Lectura }
     } catch { Avisar-Error $_ 'En segundo plano' }
     finally { $UI.EnLatido = $false }
 }
@@ -1733,9 +3075,11 @@ function New-Ventana {
     $script:UI = @{
         Tema = (New-Tema); Ajustes = (Get-AjustesPulso); Discos = @(); Historial = @(); Cambios = @{}; ErroresLectura = @(); UltimoError = ''
         Paginas = [ordered]@{}; Menu = @{}; Unidades = @(); VMedidas = @(); VTexto = 'Elige las opciones y pulsa Empezar. Se avisa antes de escribir.'; VProgreso = 0; HPuntos = @()
+        Escaner = $null; SResultado = $null; SContexto = $null; SArchivos = @{}; Archivos = $null; Clon = $null; Crea = $null; KDiscos = @(); KTexto = ''; KProgreso = 0; Copia = $null; CUnidades = @(); SHuella = ''; PPlan = $null; SProgreso = 0; STexto = 'Lee el disco sin escribir nada y señala las zonas que fallan o tardan demasiado.'
         Motor = $null; Lectura = $null; Leido = $false; Cargando = $false; Cerrar = $false; EnLatido = $false; Proxima = $null; Estado = $null
     }
     $tema = $UI.Tema
+    $UI.SColores = @($tema.Acento, [Drawing.ColorTranslator]::FromHtml('#E0A63A'), $tema.Escritura, $tema.Estados['Malo'])
     $f = New-Object Windows.Forms.Form
     $UI.Form = $f
     $f.Text = 'Pulso de Disco'; $f.BackColor = $tema.Fondo; $f.Font = $tema.Normal; $f.StartPosition = 'CenterScreen'
@@ -1746,7 +3090,7 @@ function New-Ventana {
 
     $informe = New-Boton 'Guardar informe' $false
     $informe.Add_Click({ try { Guardar-Informe } catch { Avisar-Error $_ 'Al guardar el informe'; [void](Preguntar "No se guardó el informe.`n`n$($UI.UltimoError)" 'OK' 'Error') } })
-    $lado = New-Lateral 'Pulso de Disco' @('Salud', 'S.M.A.R.T.', 'Velocidad', 'Historial') $informe
+    $lado = New-Lateral 'Pulso de Disco' @('Salud', 'Riesgos', 'Superficie', 'S.M.A.R.T.', 'Características', 'Particiones', 'Clonar', 'Copia', 'Velocidad', 'Historial') $informe
 
     # Cabecera: disco elegido y actualizar
     $arriba = New-Rejilla @('100%') @('100%', 130)
@@ -1764,7 +3108,13 @@ function New-Ventana {
     $UI.Estado.TextAlign = 'MiddleLeft'; $UI.Estado.AutoEllipsis = $true; $UI.Estado.Padding = New-Object Windows.Forms.Padding -ArgumentList 6, 0, 0, 0
 
     $UI.Paginas['Salud'] = New-PaginaSalud
+    $UI.Paginas['Riesgos'] = New-PaginaRiesgos
+    $UI.Paginas['Superficie'] = New-PaginaSuperficie
     $UI.Paginas['S.M.A.R.T.'] = New-PaginaSmart
+    $UI.Paginas['Características'] = New-PaginaCaracteristicas
+    $UI.Paginas['Particiones'] = New-PaginaParticiones
+    $UI.Paginas['Clonar'] = New-PaginaClonar
+    $UI.Paginas['Copia'] = New-PaginaCopia
     $UI.Paginas['Velocidad'] = New-PaginaVelocidad
     $UI.Paginas['Historial'] = New-PaginaHistorial
     foreach ($n in @($UI.Paginas.Keys)) { $centro.Controls.Add($UI.Paginas[$n]) }
@@ -1779,6 +3129,9 @@ function New-Ventana {
     $UI.Reloj.Add_Tick({ Latido })
     $f.Add_Shown({ try { $UI.Reloj.Start(); Iniciar-Lectura } catch { Avisar-Error $_ 'Al empezar' } })
     $f.Add_FormClosing({
+        if ($UI.Clon -or $UI.Crea) { $_.Cancel = $true; [void](Preguntar "Espera a que termine $(Get-Ocupado), o páralo antes de cerrar." 'OK' 'Warning'); return }
+        if ($UI.Copia) { $_.Cancel = $true; [void](Preguntar 'Se está copiando el disco. Espera a que termine o para la copia antes de cerrar.' 'OK' 'Warning'); return }
+        if ($UI.Escaner) { $UI.Escaner.Cancelar() }   # solo lee: se puede cerrar sin esperar
         # Con una prueba en marcha: cancela, borra el archivo y entonces se cierra.
         if ($UI.Motor) {
             $_.Cancel = $true; $UI.Cerrar = $true; $UI.Motor.Cancelar()

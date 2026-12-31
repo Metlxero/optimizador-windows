@@ -5,6 +5,7 @@ if not exist "%RUTA%" goto falta
 if not exist "%~dp0Comun.ps1" goto falta
 if not exist "%~dp0Diagnostico.ps1" goto falta
 if not exist "%~dp0PulsoDisco.ps1" goto falta
+if not exist "%~dp0Clonador.ps1" goto falta
 powershell -NoProfile -Command "try { Start-Process powershell.exe -Verb RunAs -ErrorAction Stop -ArgumentList ('-NoProfile -NoExit -ExecutionPolicy Bypass -File \"' + $env:RUTA + '\"') } catch { Write-Host $_.Exception.Message; exit 1 }"
 if errorlevel 1 (
   echo No se pudo abrir como administrador. No se ejecuto nada.
@@ -12,6 +13,6 @@ if errorlevel 1 (
 )
 exit /b
 :falta
-echo Faltan archivos. Copia toda la carpeta: OptimizadorW11.ps1, Comun.ps1, Diagnostico.ps1 y PulsoDisco.ps1.
+echo Faltan archivos. Copia toda la carpeta: OptimizadorW11.ps1, Comun.ps1, Diagnostico.ps1, PulsoDisco.ps1 y Clonador.ps1.
 pause
 exit /b 1

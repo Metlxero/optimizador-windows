@@ -1,6 +1,7 @@
 .DS_Store
 diagnostico.txt
 pruebas.txt
+pruebas_clonador.txt
 *.log
 capturas_pulso/
 pulso_*.json*

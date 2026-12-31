@@ -142,6 +142,148 @@ try {
     Comprobar 'El HTML no deja pasar etiquetas de los datos' (-not $html.Contains('<b>etiqueta</b>'))
     $lSano.Notas = @()
 
+    # ------------------------------------------- Riesgos, características y registro
+    Titulo 'Pulso de Disco: riesgos y características'
+    $nivelDe = { param($r, $n) @($r | Where-Object { $_.Nombre -eq $n })[0].Nivel }
+    $gib = [int64]1073741824
+    $partes = @(
+        @{ Numero = 1; Letra = $null; Tipo = 'Recovery'; Inicio = 1048576; Tamano = 500MB; Sistema = ''; Total = 0; Libre = 0; Cluster = 0; Salud = ''; Cifrado = '' },
+        @{ Numero = 2; Letra = 'C'; Tipo = 'IFS'; Inicio = 501MB; Tamano = 200 * $gib; Sistema = 'NTFS'; Total = 200 * $gib - 4096; Libre = 90 * $gib; Cluster = 4096; Salud = 'Healthy'; Cifrado = '' })
+    $id = New-Object byte[] 512
+    foreach ($p in @(@(76, 0x10E), @(77, 4), @(75, 31), @(80, 0x7F0), @(82, 1), @(85, 1), @(128, 1), @(168, 3), @(169, 1), @(217, 1))) { [Array]::Copy([BitConverter]::GetBytes([uint16]$p[1]), 0, $id, 2 * $p[0], 2) }
+    $ata = ConvertFrom-Identify $id
+    Comprobar 'Ficha SATA: velocidad, formato, norma y TRIM' ($ata.Maxima -eq '6 Gb/s' -and $ata.Actual -eq '3 Gb/s' -and $ata.Formato -eq '2,5 pulgadas' -and $ata.Norma -eq 'ACS-3' -and $ata.Trim -and $ata.Cola -eq 32 -and $ata.Smart -eq 'encendido') "$($ata.Maxima), $($ata.Actual), $($ata.Norma)"
+    Comprobar 'Ficha SATA vacía o cortada: sin datos, no inventa' ($null -eq (ConvertFrom-Identify (New-Object byte[] 512)) -and $null -eq (ConvertFrom-Identify (New-Object byte[] 40)))
+    $ficha = @{ SectorLogico = 512; SectorFisico = 512; Estilo = 'MBR'; Particiones = $partes; Trim = $true; Cache = 'activada'; Ata = $ata; IdNvme = $null; TrimWindows = $true; Errores = @() }
+    $sinEventos = Get-ResumenEventos @() 0 @('C')
+    $lOk = New-Lectura (New-CrudoFalso @{ Smart = $sano.D; Umbrales = $sano.U; Ficha = $ficha; Eventos = $sinEventos })
+    $eOk = Get-EstadoDisco $lOk $aj
+    $rOk = @(Get-Riesgos $lOk $aj $eOk $null)
+    Comprobar 'Disco sano: ningún riesgo alto ni de atención' (@($rOk | Where-Object { $_.Nivel -eq 'Alto' -or $_.Nivel -eq 'Atención' }).Count -eq 0 -and $eOk.Estado -eq 'Bueno') (($rOk | ForEach-Object { "$($_.Nombre)=$($_.Nivel)" }) -join '; ')
+    $rUsb = @(Get-Riesgos $lUsb $aj $eUsb $null)
+    Comprobar 'Sin datos dice "Sin datos", nunca "Bajo"' (@($rUsb | Where-Object { $_.Nivel -ne 'Sin datos' }).Count -eq 0) (($rUsb | ForEach-Object { $_.Nivel }) -join ', ')
+    $rHdd = @(Get-Riesgos $lHdd $aj $eHdd $null)
+    Comprobar 'Sectores pendientes: riesgo alto y sale el primero' ((& $nivelDe $rHdd 'Sectores dañados o débiles') -eq 'Alto' -and $rHdd[0].Nivel -eq 'Alto')
+    Comprobar 'Todos los riesgos explican y dicen qué hacer' (@($rOk + $rHdd + $rUsb | Where-Object { -not $_.Explica -or -not $_.Hacer -or -not $_.Medido }).Count -eq 0)
+    $ev = Get-ResumenEventos @(
+        [pscustomobject]@{ Id = 7; Proveedor = 'disk'; Textos = @('\Device\Harddisk0\DR0') }, [pscustomobject]@{ Id = 7; Proveedor = 'disk'; Textos = @('\Device\Harddisk10\DR10') },
+        [pscustomobject]@{ Id = 153; Proveedor = 'disk'; Textos = @('\Device\Harddisk0\DR0', '0x1000', '0') }, [pscustomobject]@{ Id = 55; Proveedor = 'Ntfs'; Textos = @('C:', 'x') },
+        [pscustomobject]@{ Id = 55; Proveedor = 'Ntfs'; Textos = @('D:') }, [pscustomobject]@{ Id = 129; Proveedor = 'storahci'; Textos = @('\Device\RaidPort0') }) 0 @('C')
+    Comprobar 'Registro de Windows: cuenta solo los avisos de este disco' ($ev.Danados -eq 1 -and $ev.Conexion -eq 1 -and $ev.Archivos -eq 1 -and $ev.SinDisco -eq 1) "$($ev.Danados), $($ev.Conexion), $($ev.Archivos), $($ev.SinDisco)"
+    $lEv = New-Lectura (New-CrudoFalso @{ Smart = $sano.D; Umbrales = $sano.U; Ficha = $ficha; Eventos = $ev })
+    Comprobar 'Un bloque dañado visto por Windows baja el estado a Precaución' ((Get-EstadoDisco $lEv $aj).Estado -eq 'Precaución')
+    $mala = [byte[]]$sano.D.Clone(); $mala[363] = 0x70
+    Comprobar 'Autoprueba fallida: Malo' ((Get-EstadoDisco (New-Lectura (New-CrudoFalso @{ Smart = $mala; Umbrales = $sano.U })) $aj).Estado -eq 'Malo')
+    $car = @(Get-Caracteristicas $lOk)
+    Comprobar 'Características completas y sin número de serie' ($car.Count -ge 20 -and (($car | ForEach-Object { $_.Valor }) -join ' ') -notmatch 'SERIE50026B7') "$($car.Count)"
+    Comprobar 'Sin ficha, las características no dan error' (@(Get-Caracteristicas $lUsb | Where-Object { $_.Valor -eq 'no disponible' }).Count -gt 5)
+
+    # ------------------------------------------------------------------ Superficie
+    Titulo 'Pulso de Disco: superficie con un disco simulado'
+    Cargar-Nativo
+    $mapaMalo = { param($p, $b) if ($p -lt 5MB + 12288 -and $p + $b -gt 5MB + 4096) { 23 } else { 0 } }
+    $m = New-Object PulsoDisco.Escaner -ArgumentList ([PulsoDisco.Lectora]$mapaMalo), ([int64](40MB + 512)), $true, 20
+    $m.Recorrer(); $z = @($m.Zonas)
+    Comprobar 'Encuentra el sitio exacto de los sectores ilegibles' ($m.Estado -eq 'terminado' -and $z.Count -eq 1 -and $z[0].Desde -eq (5MB + 4096) -and $z[0].Bytes -eq 8192 -and $z[0].Clase -eq 4 -and $z[0].Exacta) "$($m.Estado) $($m.Error); $($z.Count) zona(s)"
+    Comprobar 'Lee todo el disco, también el final' ($m.Hechos -eq 41 -and $m.Bien -eq 40 -and $m.Ilegibles -eq 1 -and @($m.Mapa | Where-Object { $_ -eq 0 }).Count -eq 0) "$($m.Hechos) de $($m.Total)"
+    $veces = @{ n = 0 }
+    $m = New-Object PulsoDisco.Escaner -ArgumentList ([PulsoDisco.Lectora]{ param($p, $b) if ($p -eq 3MB -and $b -eq 1MB) { 1117 } else { 0 } }), ([int64]10MB), $true, 10
+    $m.Recorrer()
+    Comprobar 'Si falla y luego se deja leer, lo marca como inestable' ($m.Inestables -eq 1 -and $m.Ilegibles -eq 0 -and $m.Mapa[3] -eq 3)
+    $m = New-Object PulsoDisco.Escaner -ArgumentList ([PulsoDisco.Lectora]{ param($p, $b) if ($p -eq 2MB) { Start-Sleep -Milliseconds 200 }; 0 }), ([int64]5MB), $true, 5
+    $m.Recorrer()
+    Comprobar 'Señala una zona lenta' ($m.Lentos -eq 1 -and @($m.Zonas)[0].Desde -eq 2MB)
+    $m = New-Object PulsoDisco.Escaner -ArgumentList ([PulsoDisco.Lectora]{ param($p, $b) if ($p -ge 2MB) { 1167 } else { 0 } }), ([int64]5MB), $true, 5
+    $m.Recorrer()
+    Comprobar 'Si se desconecta el disco, da error y no dice que terminó' ($m.Estado -eq 'error' -and $m.Error) $m.Error
+    $m = New-Object PulsoDisco.Escaner -ArgumentList ([PulsoDisco.Lectora]{ param($p, $b) 23 }), ([int64]200MB), $true, 100
+    $m.Recorrer()
+    Comprobar 'Con demasiadas zonas malas se para sola' ($m.Estado -eq 'detenido' -and $m.Ilegibles -eq 100) "$($m.Estado), $($m.Ilegibles)"
+    $m = New-Object PulsoDisco.Escaner -ArgumentList ([PulsoDisco.Lectora]{ param($p, $b) 0 }), ([int64]1000MB), $false, 50
+    $m.Recorrer(); $reg = New-RegistroSuperficie $lOk $m $false
+    Comprobar 'La rápida dice cuánto leyó de verdad' ($m.Total -eq 200 -and $reg.Porcentaje -eq 20 -and @($m.Mapa | Where-Object { $_ -ne 1 }).Count -eq 0) "$($reg.Porcentaje) %"
+    $m = New-Object PulsoDisco.Escaner -ArgumentList ([PulsoDisco.Lectora]$mapaMalo), ([int64]40MB), $true, 20
+    $m.Recorrer(); Guardar-Historial (New-RegistroSuperficie $lOk $m $true)
+    $sup = Get-UltimaSuperficie @(Leer-Historial) $lOk.Huella
+    Comprobar 'Una zona ilegible sube el riesgo y el estado' ($sup.Ilegibles -eq 1 -and @($sup.Sectores)[0].Sector -eq 10248 -and (& $nivelDe @(Get-Riesgos $lOk $aj $eOk $sup) 'Sectores dañados o débiles') -eq 'Alto' -and (Get-EstadoDisco $lOk $aj $sup).Estado -eq 'Precaución')
+    $u1 = Get-UbicacionZona (501MB + 40960) $partes; $u2 = Get-UbicacionZona (230 * $gib) $partes
+    Comprobar 'Sabe en qué unidad cae una zona' ($u1.Letra -eq 'C' -and $u1.Cluster -eq 10 -and $u2.Nombre -eq 'Sin partición')
+    Comprobar 'Lee la ruta que da fsutil, en cualquier idioma' ((Get-TextoCluster @('Cluster 0x0000000000002000 used by ----D \Users\Ana\Mis fotos\a b.jpg::$DATA')) -eq '\Users\Ana\Mis fotos\a b.jpg' -and (Get-TextoCluster @('')) -eq 'Ningún archivo')
+
+    # ----------------------------------------------------------------- Particiones
+    Titulo 'Pulso de Disco: particiones simuladas (no toca ningún disco)'
+    $pl = Get-PlanParticion 100 'GB de fabricante' @() (500 * $gib) 'GPT'
+    Comprobar 'Calcula 100 GB de fabricante' ($pl.MB -eq 95368 -and $pl.Bytes -eq 100000595968 -and $pl.Cabe) "$($pl.MB) MB"
+    $pl = Get-PlanParticion 100 'GB como los muestra Windows' @() (500 * $gib) 'GPT'
+    Comprobar 'Calcula 100 GB como los muestra Windows' ($pl.MB -eq 102401) "$($pl.MB) MB"
+    Comprobar 'Disco lleno: no cabe y dice por qué' (-not (Get-PlanParticion 100 'GB de fabricante' $partes 240057409536 'MBR').Cabe)
+    Comprobar 'Tamaño 0: no se acepta' (-not (Get-PlanParticion 0 'GB de fabricante' @() (500 * $gib) 'GPT').Cabe)
+    $cuatro = @(1..4 | ForEach-Object { @{ Numero = $_; Letra = $null; Tipo = 'IFS'; Inicio = $_ * $gib; Tamano = $gib } })
+    Comprobar 'MBR con 4 particiones: no deja crear otra' (-not (Get-PlanParticion 10 'GB de fabricante' $cuatro (500 * $gib) 'MBR').Cabe -and (Get-PlanParticion 10 'GB de fabricante' $cuatro (500 * $gib) 'GPT').Cabe)
+    Comprobar 'MBR no pasa de 2 TB' (-not (Get-PlanParticion 3 'TB de fabricante' @() 4000000000000 'MBR').Cabe -and (Get-PlanParticion 3 'TB de fabricante' @() 4000000000000 'GPT').Cabe)
+    # Discos al azar: se "crean" particiones hasta llenarlos y se comprueba que ninguna pisa a otra.
+    $azar = New-Object Random -ArgumentList 2011; $malos = @(); $creadas = 0; $unidades = @($PulsoUnidades.Keys)
+    foreach ($k in 1..$(if ($pulsoCasos) { $pulsoCasos } else { 60 })) {
+        [int64]$tam = $azar.Next(20, 4000) * [int64]1000000000 + $azar.Next(0, 2000) * 512
+        $lista = @(); [int64]$pos = 1048576
+        foreach ($j in 1..$azar.Next(1, 5)) {     # particiones previas, algunas sin alinear
+            [int64]$ini = $pos + $azar.Next(0, 3000000) * 512; [int64]$largo = [int64]($azar.NextDouble() * $tam / 5 / 512) * 512 + 512
+            if ($ini + $largo -lt $tam - 1048576) { $lista += @{ Numero = $j; Letra = $null; Tipo = 'IFS'; Inicio = $ini; Tamano = $largo }; $pos = $ini + $largo }
+        }
+        foreach ($j in 1..12) {
+            $un = $unidades[$azar.Next(0, 4)]; $cant = [decimal]([Math]::Round($azar.NextDouble() * $(if ($un -like 'TB*') { 1 } else { 400 }) + 0.01, 2))
+            $p = Get-PlanParticion $cant $un $lista $tam 'GPT'
+            if (-not $p.Cabe) { continue }
+            $creadas++
+            if ($p.Inicio % 1048576 -ne 0 -or $p.Bytes -lt $p.Pedidos -or $p.Sobra -gt 2097152 -or $p.Inicio -lt 1048576 -or $p.Inicio + $p.Bytes -gt $tam - 1048576) { $malos += "tamaño o sitio: $cant $un" }
+            foreach ($q in $lista) { if ($p.Inicio -lt $q.Inicio + $q.Tamano -and $q.Inicio -lt $p.Inicio + $p.Bytes) { $malos += "pisa otra: $cant $un" } }
+            $lista += @{ Numero = 100 + $j; Letra = $null; Tipo = 'IFS'; Inicio = $p.Inicio; Tamano = $p.Bytes }
+        }
+    }
+    Comprobar 'Particiones al azar: ninguna pisa a otra ni se sale del disco' ($malos.Count -eq 0 -and $creadas -gt 50) "$creadas creadas en simulación; $(@($malos | Select-Object -First 3) -join '; ')"
+    $crea = @([regex]::Matches([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'PulsoDisco.ps1')), '(?i)\b(New|Remove|Resize|Set)-Partition\b|\bFormat-Volume\b|\bdiskpart\b|\bClear-Disk\b|\bInitialize-Disk\b'))
+    Comprobar 'El programa no contiene órdenes que cambien particiones' ($crea.Count -eq 0)
+
+    # ----------------------------------------------------------------------- Copia
+    Titulo 'Pulso de Disco: copia completa (solo las comprobaciones previas)'
+    $des = { param($letra, $formato, $libre, $hay) Test-DestinoCopia $lOk $letra $formato $libre $hay }
+    Comprobar 'Acepta otro disco NTFS con espacio' (-not (& $des 'E' 'NTFS' (400 * $gib) $false))
+    Comprobar 'Rechaza el mismo disco, FAT32, poco espacio y una imagen anterior' ([bool](& $des 'C' 'NTFS' (400 * $gib) $false) -and [bool](& $des 'E' 'FAT32' (400 * $gib) $false) -and [bool](& $des 'E' 'NTFS' (100 * $gib) $false) -and [bool](& $des 'E' 'NTFS' (400 * $gib) $true))
+    Comprobar 'Sin saber cuánto ocupa, no empieza' ([bool](Test-DestinoCopia (New-Lectura (New-CrudoFalso @{ Ficha = @{ Particiones = @() } })) 'E' 'NTFS' (400 * $gib) $false))
+    Comprobar 'La orden incluye el arranque solo si es el disco de Windows' (((Get-OrdenCopia $lOk 'E' 'C:') -join ' ') -eq 'start backup -backupTarget:E: -include:C: -allCritical -quiet' -and ((Get-OrdenCopia $lOk 'E' 'D:') -join ' ') -notmatch 'allCritical')
+
+    # ------------------------------------------------- Clonador (no toca ningún disco)
+    Titulo 'Clonador: solo cálculos y comprobaciones, no toca ningún disco'
+    Cargar-Clon
+    Comprobar 'El clonador compila' ([bool]('PulsoClon.Copiador' -as [type]))
+    $kp = { param($n, $i, $t, $l, $c) $o = @{ Numero = $n; Letra = $l; Inicio = [int64]$i; Tamano = [int64]$t; Guid = ''; GptType = ''; MbrType = 7; Extendida = $false; Activa = $false; EsWindows = $false; EsSistema = $false; Sistema = 'NTFS'; Etiqueta = ''; Usado = 0; Volumen = ''; Cifrada = $false; Tipo = 'IFS' }; foreach ($q in $c.Keys) { $o[$q] = $c[$q] }; [pscustomobject]$o }
+    $kd = { param($c) $o = @{ Numero = 1; Modelo = 'NUEVO'; Serie = 'B'; Id = 'B'; Tamano = [int64]500GB; Bus = 'USB'; Ubicacion = ''; Estilo = 'RAW'; Sector = 512; EsWindows = $false; EsArranque = $false; Paginacion = $false; TienePrograma = $false; Particiones = @(); Letras = @() }; foreach ($q in $c.Keys) { $o[$q] = $c[$q] }; [pscustomobject]$o }
+    $kPartes = @((& $kp 1 1MB 50MB $null @{ Activa = $true; EsSistema = $true }), (& $kp 2 51MB (200GB + 512) 'C' @{ EsWindows = $true }), (& $kp 3 201GB 500MB $null @{ MbrType = 39 }))
+    $kO = & $kd @{ Numero = 0; Modelo = 'ORIGINAL'; Serie = 'A'; Id = 'A'; Tamano = [int64]240GB; EsWindows = $true; EsArranque = $true; Particiones = $kPartes }
+    foreach ($e in 'MBR', 'GPT') {
+        foreach ($am in $true, $false) {
+            $pl = Get-PlanClon $kO (& $kd @{}) $e $am; $mal = 0; [int64]$pos = 1MB
+            foreach ($x in $pl.Partes) { if ($x.Inicio -lt $pos -or $x.Inicio % 1MB -or $x.Tamano % 1MB -or ($x.Fuente -and $x.Tamano -lt $x.Fuente.Tamano)) { $mal++ }; $pos = $x.Inicio + $x.Final }
+            Comprobar "Plan $e, ampliar=${am}: sin solapes y dentro del disco" ($pl.Vale -and -not $mal -and $pos -le 500GB - 1MB -and $pl.Partes[-1].Clase -eq 'Cruda') $pl.Motivo
+        }
+    }
+    $rechaza = [ordered]@{
+        'el disco de Windows' = @{ EsWindows = $true }; 'el mismo número' = @{ Numero = 0 }; 'el mismo identificador' = @{ Id = 'A'; Serie = 'A' }; 'el archivo de paginación' = @{ Paginacion = $true }
+        'el programa' = @{ TienePrograma = $true }; 'otro tamaño de sector' = @{ Sector = 4096 }; 'un disco pequeño' = @{ Tamano = [int64]200GB }; 'espacios de almacenamiento' = @{ Bus = 'Spaces' }
+    }
+    foreach ($q in $rechaza.Keys) { $pl = Get-PlanClon $kO (& $kd $rechaza[$q]) 'GPT' $true; Comprobar "No acepta como destino: $q" (-not $pl.Vale -and $pl.Motivo -and -not @($pl.Partes).Count) $pl.Motivo }
+    $kPartes[1].Cifrada = $true; Comprobar 'Con BitLocker no clona' ((Get-PlanClon $kO (& $kd @{}) 'GPT' $true).Motivo -match 'BitLocker'); $kPartes[1].Cifrada = $false
+    $kO.Particiones = $kPartes + @((& $kp 4 202GB 1GB 'D' @{}), (& $kp 5 204GB 1GB 'F' @{ Sistema = 'FAT32' }), (& $kp 6 206GB 1GB 'G' @{}))
+    Comprobar 'MBR con demasiadas particiones: lo dice; GPT sí puede' (-not (Get-PlanClon $kO (& $kd @{}) 'MBR' $true).Vale -and (Get-PlanClon $kO (& $kd @{}) 'GPT' $true).Vale)
+    Comprobar 'Avisa de la unidad que no sabe copiar' ((@(Get-TextoPlan (Get-PlanClon $kO (& $kd @{}) 'GPT' $true)) -join ' ') -match 'NO SE COPIA la unidad F:')
+    Comprobar 'Avisa si el formato no encaja con el equipo' ((Get-AvisoFormato 'GPT' 1) -and (Get-AvisoFormato 'MBR' 2) -and -not (Get-AvisoFormato 'MBR' 1) -and -not (Get-AvisoFormato 'GPT' 2))
+    $gu = [guid]'01234567-89ab-cdef-0123-456789abcdef'
+    Comprobar 'Identificadores de C: en MBR y GPT' (((Get-IdMontaje 'MBR' ([uint32]3735928559) 1048576 '') -join ',') -eq '239,190,173,222,0,0,16,0,0,0,0,0' -and (Get-IdMontaje 'GPT' 0 0 "{$gu}").Length -eq 24)
+    $clonAst = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'Clonador.ps1'), [ref]$null, [ref]$null)
+    $borran = @($clonAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -match '^(Clear-Disk|Initialize-Disk|Remove-Partition)$' }, $true))
+    $mira = @($clonAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Test-MismoDisco' }, $true) | Where-Object { $_.Extent.StartOffset -lt $borran[0].Extent.StartOffset })
+    Comprobar 'Antes de borrar vuelve a comprobar que es el disco elegido' ($borran.Count -eq 3 -and $mira.Count -ge 1)
+
     # --------------------------------------------------------------- Seguridad
     Titulo 'Pulso de Disco: seguridad'
     $tk = $null; $er = $null
@@ -151,7 +293,13 @@ try {
     Comprobar 'No usa órdenes que formateen, borren discos o descarguen' ($malas.Count -eq 0) ($malas -join ', ')
     $abre = [regex]::Matches($PulsoCodigo, 'CreateFileW\((?!string)[^;]+;')
     $fisico = @($abre | Where-Object { $_.Value -match 'PhysicalDrive' })
-    Comprobar 'El disco físico solo se abre con acceso 0 (consultas)' ($fisico.Count -eq 1 -and $fisico[0].Value -match 'numero, 0, 3,' -and $abre.Count -eq 2)
+    # Dos aperturas del disco: una sin acceso a datos (consultas) y otra SOLO de lectura (superficie).
+    $sinDatos = @($fisico | Where-Object { $_.Value -match 'numero, 0, 3,' }); $soloLeer = @($fisico | Where-Object { $_.Value -match 'numero, LEER, 3,' })
+    Comprobar 'El disco físico nunca se abre para escribir' ($abre.Count -eq 3 -and $fisico.Count -eq 2 -and $sinDatos.Count -eq 1 -and $soloLeer.Count -eq 1 -and [regex]::Matches($PulsoCodigo, 'const uint LEER = 0x80000000;').Count -eq 1)
+    $escaner = [regex]::Match($PulsoCodigo, '(?s)public class Escaner.+?public class Prueba').Value
+    Comprobar 'La revisión de superficie no tiene ninguna orden de escritura' ($escaner -and $escaner -notmatch 'WriteFile|SetEndOfFile|FSCTL|IOCTL_DISK_SET')
+    $fsutil = @([regex]::Matches([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'PulsoDisco.ps1')), 'fsutil\.exe" (\w+ \w+)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object)
+    Comprobar 'fsutil solo se usa para consultar' (($fsutil -join ',') -eq 'behavior query,volume querycluster') ($fsutil -join ',')
     Comprobar 'Sin espacio suficiente no empieza' ([bool](Test-Espacio 1200MB 256MB 'NTFS') -and -not (Test-Espacio 2GB 256MB 'NTFS'))
     Comprobar 'FAT32 no admite 4 GiB' ([bool](Test-Espacio 100GB 4GB 'FAT32'))
     Comprobar 'Calcula lo máximo que escribirá' ((Get-EscrituraMaxima 256MB 3 4 $false) -eq 13 * 256MB)
@@ -177,6 +325,7 @@ try {
         Titulo 'Pulso de Disco: velocidad (archivo de prueba de 16 MiB)'
         $nuevaRuta = { Join-Path $pulsoTrabajo ('PulsoDisco_prueba_{0}.tmp' -f [guid]::NewGuid().ToString('N')) }
         $todas = [PulsoDisco.Prueba[]]@($PulsoPerfiles['Completa'] | ForEach-Object { New-Object PulsoDisco.Prueba -ArgumentList $_[0], $_[1], $_[2], $_[3] })
+        $escaneado = $m
         $m = New-Object PulsoDisco.Motor -ArgumentList (& $nuevaRuta), ([int64]16MB), 1, ([double]0.5), $false, $true, $todas
         $m.Iniciar(); $aTiempo = $m.Esperar(90000)
         Comprobar 'La prueba termina' ($aTiempo -and $m.Estado -eq 'terminado') "$($m.Estado) $($m.Error)"
@@ -205,11 +354,12 @@ try {
         New-Ventana
         $UI.Form.TopMost = $true
         $UI.Form.Show(); $UI.Reloj.Stop()
-        Aplicar-Lecturas @($lSano, $lHdd, $lNv, $lUsb)
+        $UI.SResultado = $escaneado; $UI.SHuella = $lOk.Huella; $UI.SContexto = @{ Lectura = $lOk; Completa = $true }
+        Aplicar-Lecturas @($lOk, $lHdd, $lNv, $lUsb)
         $UI.VMedidas = @((New-RegistroVelocidad 'x' 'x' $res 'prueba').Medidas)
         $capturas = Join-Path $PSScriptRoot 'capturas_pulso'
         New-Item -ItemType Directory -Path $capturas -Force | Out-Null
-        foreach ($n in @(@('Salud', 0), @('Salud', 1), @('Salud', 3), @('S.M.A.R.T.', 0), @('Velocidad', 0), @('Historial', 0))) {
+        foreach ($n in @(@('Salud', 0), @('Salud', 1), @('Salud', 3), @('Riesgos', 0), @('Riesgos', 1), @('Superficie', 0), @('S.M.A.R.T.', 0), @('Características', 0), @('Particiones', 0), @('Clonar', 0), @('Copia', 0), @('Velocidad', 0), @('Historial', 0))) {
             $UI.Selector.SelectedIndex = $n[1]
             Ir-A $n[0]; $UI.Form.Refresh()
             foreach ($i in 1..8) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 50 }
@@ -218,11 +368,20 @@ try {
             $gf.CopyFromScreen($UI.Form.Location, [Drawing.Point]::Empty, $UI.Form.Size); $gf.Dispose()
             $foto.Save((Join-Path $capturas ('{0}_{1}.png' -f ($n[0] -replace '\.', ''), $n[1])), [Drawing.Imaging.ImageFormat]::Png); $foto.Dispose()
         }
-        Comprobar 'Las cuatro páginas se dibujan sin errores' (-not $UI.UltimoError) $UI.UltimoError
+        Comprobar 'Todas las páginas se dibujan sin errores' (-not $UI.UltimoError) $UI.UltimoError
         Comprobar 'La tabla S.M.A.R.T. tiene filas' ($UI.TablaSmart.Rows.Count -gt 0) "$($UI.TablaSmart.Rows.Count)"
         $UI.Selector.SelectedIndex = 0; Ir-A 'Velocidad'
         Pulsar-Velocidad
         Comprobar 'La prueba de velocidad pide permiso y, si dices No, no empieza' ($null -eq $UI.Motor -and $pulsoPreguntas.Count -gt 0) "$(@($pulsoPreguntas)[-1])"
+
+        Pulsar-Superficie; Pulsar-Copia
+        Comprobar 'Si dices No, ni la superficie ni la copia empiezan' ($null -eq $UI.Escaner -and $null -eq $UI.Copia)
+        $e0 = New-Escaner 0 $false
+        $e0.Iniciar(); $reloj = [Diagnostics.Stopwatch]::StartNew()
+        while ($e0.Estado -eq 'en curso' -and $reloj.Elapsed.TotalSeconds -lt 15) { Start-Sleep -Milliseconds 100 }
+        $e0.Cancelar()
+        # Sin administrador Windows no deja leer el disco entero: tiene que decirlo, no fingir que terminó.
+        Comprobar 'La lectura real de superficie responde con claridad' (($e0.Estado -eq 'error' -and $e0.Error) -or ($e0.Hechos -gt 0 -and $e0.Estado -ne 'error')) "$($e0.Estado) $($e0.Error); $($e0.Hechos) bloques"
 
         Titulo 'Pulso de Disco: lectura real de tus discos'
         ${function:Iniciar-Lectura} = $lecturaReal

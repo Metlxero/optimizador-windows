@@ -21,7 +21,7 @@ function Titulo($Texto) { $resultados.Add(''); $resultados.Add("== $Texto =="); 
 Titulo 'Sintaxis'
 Comprobar 'Se usa PowerShell 5.1' ($PSVersionTable.PSVersion.Major -eq 5) "$($PSVersionTable.PSVersion)"
 $sintaxisBien = $true
-foreach ($f in 'Comun.ps1', 'OptimizadorW11.ps1', 'Diagnostico.ps1', 'PulsoDisco.ps1', 'VentanaOptimizador.ps1', 'Pruebas.ps1', 'PruebasPulso.ps1', 'PruebasVentana.ps1') {
+foreach ($f in 'Comun.ps1', 'OptimizadorW11.ps1', 'Diagnostico.ps1', 'PulsoDisco.ps1', 'Clonador.ps1', 'PruebasClonador.ps1', 'VentanaOptimizador.ps1', 'Pruebas.ps1', 'PruebasPulso.ps1', 'PruebasVentana.ps1') {
     $tokens = $null; $errores = $null
     [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $f), [ref]$tokens, [ref]$errores)
     $detalle = ''
@@ -181,7 +181,7 @@ if ($sintaxisBien) {
     Titulo 'El .bat en una carpeta con espacios (necesita que mires)'
     $destino = Join-Path $env:TEMP "Prueba con espacios $PID"
     New-Item -ItemType Directory -Path $destino -Force | Out-Null
-    foreach ($f in 'Abrir_Optimizador.bat', 'OptimizadorW11.ps1', 'Comun.ps1', 'Diagnostico.ps1', 'PulsoDisco.ps1', 'VentanaOptimizador.ps1') {
+    foreach ($f in 'Abrir_Optimizador.bat', 'OptimizadorW11.ps1', 'Comun.ps1', 'Diagnostico.ps1', 'PulsoDisco.ps1', 'Clonador.ps1', 'PruebasClonador.ps1', 'VentanaOptimizador.ps1') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) -Destination $destino
     }
     Write-Host 'Se va a abrir el optimizador desde una carpeta con espacios. Acepta el permiso,'

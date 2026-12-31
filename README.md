@@ -24,8 +24,15 @@ disco, reparación con DISM y SFC, deshacer ajustes, comparación antes y despu�
 respaldo de tus archivos en otro disco.
 
 **Pulso de Disco** (opción 13) muestra en una ventana la salud de los discos (S.M.A.R.T. y NVMe),
-temperatura, vida restante, prueba de velocidad, historial e informes sin número de serie. Consulta
-los discos en solo lectura; la prueba de velocidad usa un archivo temporal propio y lo borra.
+temperatura, vida restante, riesgos explicados, mapa de zonas dañadas, características, tamaños exactos
+de las particiones, prueba de velocidad, historial e informes sin número de serie. Consulta los discos
+en solo lectura; la prueba de velocidad usa un archivo temporal propio y lo borra. También puede guardar
+una imagen completa del disco en otro disco, sin borrar lo que tenga.
+
+**Clonar** copia Windows, programas y archivos a otro disco y prepara el arranque en **MBR** o **GPT**, a elegir.
+**Borra por completo el disco de destino**, tras escribir una frase de confirmación. También se pueden crear
+particiones, solo en espacio sin asignar. Ninguna de las dos se ha probado aún en un Windows real: ejecuta antes
+`Pruebas_Clonador.bat`, que clona entre dos discos virtuales sin tocar los tuyos.
 
 No toca Defender, el firewall, Windows Update, los controladores ni los servicios.
 
