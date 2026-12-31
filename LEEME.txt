@@ -1,25 +1,23 @@
 ﻿OPTIMIZADOR PARA WINDOWS 10 Y 11
 
-ANTES DE EMPEZAR
-Copia la carpeta entera al PC (por ejemplo al Escritorio). Si la descargaste en un
-.zip, extráelo primero.
-
-1. PROBAR (una vez, antes de usar el programa)
-   Doble clic en Pruebas.bat. Sigue las instrucciones. Al final crea pruebas.txt.
-   Tarda varios minutos. Se abren solas dos ventanas, Pulso de Disco y el
-   optimizador: no las toques. Sus imágenes quedan en la carpeta capturas_pulso.
-   Se ejecuta sin administrador, así que el diagnóstico o la opción del disco
-   pueden fallar solo por eso. En ese caso, repítelas con clic derecho >
-   "Ejecutar como administrador".
-   Si algo sigue saliendo como FALLA, no uses el programa y envía pruebas.txt.
+1. INSTALAR
+   Doble clic en Instalar_Optimizador.exe, acepta el permiso de administrador y
+   pulsa Instalar. Guarda todo en su carpeta, crea un acceso directo y revisa que
+   funcione en tu equipo. No hay que ejecutar nada más.
+   Windows puede avisar de que no conoce el programa, porque no lleva una firma
+   digital de pago. Continúa solo si lo descargaste de
+   github.com/Metlxero/optimizador-windows (Más información > Ejecutar de todas
+   formas).
+   Para quitarlo: Configuración > Aplicaciones > Optimizador para Windows.
 
 2. USAR
-   Doble clic en Abrir_Optimizador.bat y acepta el permiso de administrador.
+   Abre el acceso directo "Optimizador para Windows" y acepta el permiso.
    Arranca en SIMULACIÓN: muestra qué haría y no cambia nada.
    Se abre una ventana con cuatro páginas: Estado, Preparar, Optimizar y Reparar.
    En modo real marcas casillas y pulsas "Aplicar lo marcado"; lo demás no cambia.
-   Si la ventana fallara, usa Menu_Texto.bat: hace lo mismo con un menú de texto.
-   Los números de esta guía son los de ese menú.
+   Si la ventana fallara, en la carpeta C:\Program Files\Optimizador para Windows\
+   programa está Menu_Texto.bat: hace lo mismo con un menú de texto. Los números
+   de esta guía son los de ese menú.
    Orden recomendado:
      1  Diagnóstico
      13 Pulso de Disco, para ver si el disco está sano
@@ -61,9 +59,9 @@ PULSO DE DISCO (OPCIÓN 13)
 
 CLONAR WINDOWS A OTRO DISCO
    BORRA POR COMPLETO EL DISCO NUEVO. No se puede deshacer. El original no se borra.
-   0. Antes de la primera vez: doble clic en Pruebas_Clonador.bat. Clona entre dos
-      discos virtuales (archivos), sin tocar tus discos. Necesita 4 GB libres. Si
-      sale alguna FALLA, no clones y envía pruebas_clonador.txt.
+   0. Antes de la primera vez pulsa "Probar sin riesgo" en la página Clonar. Clona
+      entre dos discos virtuales (archivos), sin tocar tus discos. Necesita 4 GB
+      libres. Si sale alguna FALLA, no clones y envía pruebas_clonador.txt.
    1. Respalda tus archivos (opción 12). Conecta el disco nuevo y el cargador.
    2. En modo real: Pulso de Disco > Clonar. Elige el disco nuevo y el formato.
       MBR: equipos con BIOS, como muchos de 2011.   GPT: equipos con UEFI.
@@ -119,3 +117,6 @@ DÓNDE QUEDAN LOS DATOS
      antes.json     medición previa al primer cambio
      pulso_historial.jsonl  lecturas y velocidades (sin número de serie)
      pulso_ajustes.json     tus límites para los avisos
+     diagnostico.txt        último diagnóstico
+     pruebas_clonador.txt   resultado de "Probar sin riesgo"
+   Al desinstalar, esta carpeta se conserva.

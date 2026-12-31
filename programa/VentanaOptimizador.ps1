@@ -457,7 +457,7 @@ function Latido-Optimizador {
 function Cambiar-Modo {
     if ($UI.Trabajo -or $UI.Preguntando) { return }
     if ($UI.Simular) {
-        if (-not $UI.EsAdmin) { [void](Preguntar 'Para aplicar cambios, cierra esta ventana y ábrela con Abrir_Optimizador.bat aceptando el permiso de administrador.' 'OK' 'Warning'); return }
+        if (-not $UI.EsAdmin) { [void](Preguntar 'Para aplicar cambios, cierra esta ventana y ábrela otra vez aceptando el permiso de administrador.' 'OK' 'Warning'); return }
         $texto = "En modo real los cambios se aplican de verdad, siempre preguntando antes.`n`nHaz primero dos cosas, en la página Preparar:`n  1. Respaldar archivos`n  2. Punto de restauración`n`n¿Pasar a modo real?"
         if ((Preguntar $texto 'YesNo' 'Warning') -ne 'Yes') { return }
         $UI.Simular = $false
@@ -486,6 +486,7 @@ function New-VentanaOptimizador {
     $UI.MonoNegrita = New-Object Drawing.Font -ArgumentList 'Consolas', ([single]13.5), ([Drawing.FontStyle]::Bold), ([Drawing.GraphicsUnit]::Pixel)
     $f = New-Object Windows.Forms.Form
     $UI.Form = $f
+    Poner-Icono $f
     $f.Text = 'Optimizador para Windows 10 y 11'; $f.BackColor = $tema.Fondo; $f.Font = $tema.Normal; $f.StartPosition = 'CenterScreen'
     $f.AutoScaleMode = 'None'; $f.Size = New-Object Drawing.Size -ArgumentList 1080, 720; $f.MinimumSize = New-Object Drawing.Size -ArgumentList 960, 690
     $centro = New-Object Windows.Forms.Panel

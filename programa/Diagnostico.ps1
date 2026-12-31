@@ -264,7 +264,9 @@ if ($d.Fallos.Count -gt 0) {
 }
 
 $destino = Join-Path $PSScriptRoot 'diagnostico.txt'
+if ($env:ProgramFiles -and $PSScriptRoot.StartsWith($env:ProgramFiles, [StringComparison]::OrdinalIgnoreCase)) { $destino = Join-Path $env:LOCALAPPDATA 'OptimizadorW11\diagnostico.txt' }   # programa instalado: los datos van aparte
 try {
+    New-Item -ItemType Directory -Path (Split-Path $destino) -Force | Out-Null
     Set-Content -LiteralPath $destino -Value $informe -Encoding UTF8
     Write-Host "`nInforme guardado en: $destino" -ForegroundColor Green
 } catch {

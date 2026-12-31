@@ -2283,8 +2283,11 @@ function New-PaginaClonar {
     $UI.KBoton.Add_Click({ try { Pulsar-Clon } catch { Avisar-Error $_ 'Al clonar'; [void](Preguntar "No se pudo empezar. No se ha borrado nada.`n`n$($UI.UltimoError)" 'OK' 'Error') } })
     $UI.KAmpliar = New-Object Windows.Forms.CheckBox
     $UI.KAmpliar.Text = 'Dar a C: todo el espacio que sobre en el disco nuevo'; $UI.KAmpliar.Checked = $true; $UI.KAmpliar.Font = $UI.Tema.Normal
-    $UI.KAmpliar.Size = New-Object Drawing.Size -ArgumentList 420, 28; $UI.KAmpliar.Margin = New-Object Windows.Forms.Padding -ArgumentList 0, 16, 0, 0
-    $f.Controls.Add($UI.KBoton); $f.Controls.Add($UI.KAmpliar)
+    $UI.KAmpliar.Size = New-Object Drawing.Size -ArgumentList 400, 28; $UI.KAmpliar.Margin = New-Object Windows.Forms.Padding -ArgumentList 0, 16, 0, 0
+    $UI.KProbar = New-Boton 'Probar sin riesgo' $false
+    $UI.KProbar.Margin = New-Object Windows.Forms.Padding -ArgumentList 0, 10, 16, 0
+    $UI.KProbar.Add_Click({ try { Pulsar-ProbarClon } catch { Avisar-Error $_ 'Al probar el clonador'; [void](Preguntar "No se pudo empezar.`n`n$($UI.UltimoError)" 'OK' 'Error') } })
+    $f.Controls.Add($UI.KBoton); $f.Controls.Add($UI.KProbar); $f.Controls.Add($UI.KAmpliar)
     $c.Controls.Add($f)
     $r.Controls.Add($c, 0, 0)
     $UI.KAvance = New-Tarjeta '' {
@@ -2350,6 +2353,16 @@ function Get-Ocupado {
     if ($UI.Motor) { return 'la prueba de velocidad' }
     if ($UI.Escaner) { return 'la revisión de superficie' }
     if ($UI.Lectura -or $UI.Archivos) { return 'la lectura en curso' }
+}
+
+function Pulsar-ProbarClon {
+    # Clona entre dos discos virtuales propios, en otra ventana. No toca los discos de verdad.
+    $o = Get-Ocupado
+    if ($o) { [void](Preguntar "Espera a que termine $o."); return }
+    if ($SinVelocidad) { [void](Preguntar 'En modo simulación no se crean archivos. Pasa a modo real en el optimizador y vuelve a abrir esta ventana.'); return }
+    if ((Preguntar "Se crearán dos discos virtuales (archivos) y se clonará uno en otro, en MBR y en GPT. Tus discos no se tocan.`n`nHacen falta 4 GB libres y se borra todo al acabar. ¿Empezar?" 'YesNo') -ne 'Yes') { return }
+    Start-Process -FilePath 'powershell.exe' -ArgumentList "-NoProfile -NoExit -ExecutionPolicy Bypass -File `"$(Join-Path (Split-Path $PulsoRuta) 'PruebasClonador.ps1')`""
+    Anotar-Pulso 'INICIO' 'prueba del clonador con discos virtuales'
 }
 
 function Pulsar-Clon {
@@ -2566,7 +2579,7 @@ function Seguir-Superficie {
         $motivo = $m.Error
         Poner-Superficie "La revisión FALLÓ: $motivo" 0
         Anotar-Pulso 'ERROR' "revisión de superficie: $motivo"
-        if (-not $UI.Cerrar) { [void](Preguntar "La revisión no se pudo terminar.`n`n$motivo`n`nPara leer el disco entero hace falta abrir el programa como administrador (Abrir_Optimizador.bat)." 'OK' 'Error') }
+        if (-not $UI.Cerrar) { [void](Preguntar "La revisión no se pudo terminar.`n`n$motivo`n`nPara leer el disco entero hace falta abrir el programa como administrador." 'OK' 'Error') }
         $UI.SCuadro.Refresh(); Mostrar-Zonas
         return
     }
@@ -3034,6 +3047,10 @@ function Latido {
     finally { $UI.EnLatido = $false }
 }
 
+function Poner-Icono($Ventana) {
+    try { $Ventana.Icon = New-Object Drawing.Icon -ArgumentList (Join-Path (Split-Path $PulsoRuta) 'icono.ico') } catch { }   # solo es un adorno
+}
+
 function New-Lateral($Marca, $Paginas, $BotonInferior) {
     # Barra lateral con la marca, las páginas y un botón abajo.
     $tema = $UI.Tema
@@ -3082,6 +3099,7 @@ function New-Ventana {
     $UI.SColores = @($tema.Acento, [Drawing.ColorTranslator]::FromHtml('#E0A63A'), $tema.Escritura, $tema.Estados['Malo'])
     $f = New-Object Windows.Forms.Form
     $UI.Form = $f
+    Poner-Icono $f
     $f.Text = 'Pulso de Disco'; $f.BackColor = $tema.Fondo; $f.Font = $tema.Normal; $f.StartPosition = 'CenterScreen'
     $f.AutoScaleMode = 'None'; $f.Size = New-Object Drawing.Size -ArgumentList 1080, 720; $f.MinimumSize = New-Object Drawing.Size -ArgumentList 960, 690
 

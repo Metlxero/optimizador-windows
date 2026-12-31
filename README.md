@@ -1,20 +1,18 @@
 # Optimizador para Windows 10 y 11
 
-Programa en PowerShell 5.1, con ventana y menú de texto en español. No instala nada.
+Diagnóstico, limpieza, ajustes y salud de los discos, con ventana en español. No descarga nada más.
 
-> **Aviso:** las pruebas automáticas del optimizador pasaron en un equipo con Windows 10. Los cambios
-> en modo real, Windows 11 y **Pulso de Disco** todavía no se han probado en un Windows real.
-> La **ventana del optimizador** (`VentanaOptimizador.ps1`) es nueva: se probó con un Windows simulado, **no en uno real**.
-> Si falla, usa `Menu_Texto.bat`.
-> Ejecuta primero `Pruebas.bat`.
+### [⬇ Descargar Instalar_Optimizador.exe](https://github.com/Metlxero/optimizador-windows/releases/latest/download/Instalar_Optimizador.exe)
 
-## Descargar y usar
+1. Abre el archivo con doble clic y acepta el permiso de administrador.
+2. Pulsa **Instalar**. Guarda todo en su carpeta, crea un acceso directo y revisa que funcione en tu equipo.
+3. Abre **Optimizador para Windows**. Arranca en modo simulación: muestra qué haría sin cambiar nada.
 
-1. Descarga el ZIP: botón verde **Code** > **Download ZIP**.
-2. Antes de extraerlo: clic derecho en el ZIP > **Propiedades** > marca **Desbloquear** > Aceptar.
-3. Extrae la carpeta entera (no ejecutes nada desde dentro del ZIP).
-4. Ejecuta `Pruebas.bat`. Si algo sale como FALLA, no sigas.
-5. Ejecuta `Abrir_Optimizador.bat`. Arranca en modo simulación: muestra qué haría sin cambiar nada.
+> **Windows puede avisar de que no conoce el programa**, porque no lleva una firma digital de pago. Continúa solo si lo
+> descargaste de esta página: **Más información** > **Ejecutar de todas formas**. Cada versión indica su huella SHA-256.
+
+> **Qué está probado:** GitHub compila cada versión y ejecuta las pruebas en Windows Server 2022 y 2025, y solo la publica
+> si pasan todas. No se ha comprobado en un equipo real que un disco clonado arranque.
 
 ## Qué hace
 
@@ -31,9 +29,15 @@ una imagen completa del disco en otro disco, sin borrar lo que tenga.
 
 **Clonar** copia Windows, programas y archivos a otro disco y prepara el arranque en **MBR** o **GPT**, a elegir.
 **Borra por completo el disco de destino**, tras escribir una frase de confirmación. También se pueden crear
-particiones, solo en espacio sin asignar. Ninguna de las dos se ha probado aún en un Windows real: ejecuta antes
-`Pruebas_Clonador.bat`, que clona entre dos discos virtuales sin tocar los tuyos.
+particiones, solo en espacio sin asignar. Antes de clonar, pulsa
+**Probar sin riesgo**: clona entre dos discos virtuales sin tocar los tuyos.
 
 No toca Defender, el firewall, Windows Update, los controladores ni los servicios.
 
 Los detalles, lo que **no** se puede deshacer y cómo probarlo están en [LEEME.txt](LEEME.txt).
+
+## Para desarrollar
+
+- `programa/`: el programa y sus pruebas (`Pruebas.bat`, `Pruebas_Clonador.bat`).
+- `instalador/`: el instalador. `Compilar.ps1` lo crea con el compilador que ya trae Windows.
+- Una etiqueta `vX.Y.Z` compila, prueba y publica esa versión.

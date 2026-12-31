@@ -1,0 +1,66 @@
+# Compila el instalador y lo prueba todo en Windows de verdad. Solo se publica una versión si todo pasa.
+name: Windows
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  pruebas:
+    strategy:
+      fail-fast: false
+      matrix:
+        windows: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.windows }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v5
+      - name: Compilar el instalador
+        run: |
+          $v = '1.0.0'; if ($env:GITHUB_REF -match '^refs/tags/v(\d+\.\d+\.\d+)$') { $v = $Matches[1] }
+          .\instalador\Compilar.ps1 -Version $v
+      - name: Probar el instalador
+        run: .\instalador\Probar.ps1 -Exe (Resolve-Path .\Instalar_Optimizador.exe).Path
+      - name: Probar el clonador con discos virtuales
+        if: always()
+        run: .\programa\PruebasClonador.ps1 -Automatico
+      - name: Probar el programa
+        if: always()
+        timeout-minutes: 25
+        run: .\programa\Pruebas.ps1 -Automatico
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: resultados-${{ matrix.windows }}
+          path: |
+            programa/pruebas.txt
+            programa/capturas_pulso
+      - uses: actions/upload-artifact@v4
+        if: matrix.windows == 'windows-2022'
+        with:
+          name: instalador
+          path: Instalar_Optimizador.exe
+          if-no-files-found: error
+  publicar:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: pruebas
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: instalador
+      - name: Crear la versión
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          huella=$(sha256sum Instalar_Optimizador.exe | cut -d' ' -f1)
+          gh release create "$GITHUB_REF_NAME" Instalar_Optimizador.exe --repo "$GITHUB_REPOSITORY" --verify-tag --title "Optimizador ${GITHUB_REF_NAME#v}" --notes "Descarga **Instalar_Optimizador.exe** y ábrelo con doble clic.
+
+          Compilado y probado por GitHub en Windows Server 2022 y 2025. SHA-256: \`$huella\`"

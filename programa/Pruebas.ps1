@@ -2,6 +2,7 @@
 # Solo escribe en carpetas temporales propias y en una clave de registro de prueba,
 # y lo borra todo al terminar (salvo pruebas.txt y las imágenes de capturas_pulso).
 #Requires -Version 5.1
+param([switch]$Automatico)   # sin preguntas y con código de salida: lo usa GitHub
 
 $ErrorActionPreference = 'Stop'
 $resultados = New-Object 'System.Collections.Generic.List[string]'
@@ -21,7 +22,7 @@ function Titulo($Texto) { $resultados.Add(''); $resultados.Add("== $Texto =="); 
 Titulo 'Sintaxis'
 Comprobar 'Se usa PowerShell 5.1' ($PSVersionTable.PSVersion.Major -eq 5) "$($PSVersionTable.PSVersion)"
 $sintaxisBien = $true
-foreach ($f in 'Comun.ps1', 'OptimizadorW11.ps1', 'Diagnostico.ps1', 'PulsoDisco.ps1', 'Clonador.ps1', 'PruebasClonador.ps1', 'VentanaOptimizador.ps1', 'Pruebas.ps1', 'PruebasPulso.ps1', 'PruebasVentana.ps1') {
+foreach ($f in 'Comun.ps1', 'OptimizadorW11.ps1', 'Diagnostico.ps1', 'PulsoDisco.ps1', 'Clonador.ps1', 'PruebasClonador.ps1', 'VentanaOptimizador.ps1', 'Comprobar.ps1', 'Pruebas.ps1', 'PruebasPulso.ps1', 'PruebasVentana.ps1') {
     $tokens = $null; $errores = $null
     [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $f), [ref]$tokens, [ref]$errores)
     $detalle = ''
@@ -178,6 +179,7 @@ if ($sintaxisBien) {
     . (Join-Path $PSScriptRoot 'PruebasVentana.ps1')
 
     # ------------------------------------------- El .bat en una carpeta con espacios
+    if (-not $Automatico) {
     Titulo 'El .bat en una carpeta con espacios (necesita que mires)'
     $destino = Join-Path $env:TEMP "Prueba con espacios $PID"
     New-Item -ItemType Directory -Path $destino -Force | Out-Null
@@ -191,9 +193,11 @@ if ($sintaxisBien) {
     $vio = (Read-Host '¿Apareció la ventana sin errores? (s/n)') -match '^\s*s'
     Comprobar 'El .bat funciona en una carpeta con espacios (según tu respuesta)' $vio
     Remove-Item -LiteralPath $destino -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 
 $fallos = @($resultados | Where-Object { $_ -like '`[FALLA`]*' }).Count
 Titulo "Fallos: $fallos"
 Set-Content -LiteralPath (Join-Path $PSScriptRoot 'pruebas.txt') -Value $resultados -Encoding UTF8
 Write-Host "Resultado guardado en pruebas.txt"
+if ($Automatico) { exit ([int]($fallos -gt 0)) }

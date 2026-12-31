@@ -1,9 +1,11 @@
 ﻿# Prueba el clonador en Windows de verdad con DISCOS VIRTUALES (dos archivos .vhdx propios).
 # No borra ni cambia ningún disco físico. Necesita administrador y 4 GB libres. Lo que crea lo borra al final.
 #Requires -Version 5.1
+param([switch]$Automatico)
 $ErrorActionPreference = 'Stop'
 $resultados = New-Object 'System.Collections.Generic.List[string]'
-$salida = Join-Path $PSScriptRoot 'pruebas_clonador.txt'
+$datos = Join-Path $env:LOCALAPPDATA 'OptimizadorW11'; New-Item -ItemType Directory -Path $datos -Force | Out-Null
+$salida = Join-Path $datos 'pruebas_clonador.txt'
 function Comprobar($Nombre, [bool]$Bien, $Detalle = '') {
     $m = 'OK'; $c = 'Green'; if (-not $Bien) { $m = 'FALLA'; $c = 'Red' }
     $l = "[$m] $Nombre"; if ($Detalle) { $l += "  ($Detalle)" }
@@ -12,10 +14,10 @@ function Comprobar($Nombre, [bool]$Bien, $Detalle = '') {
 . (Join-Path $PSScriptRoot 'Clonador.ps1')
 
 $yo = New-Object Security.Principal.WindowsPrincipal -ArgumentList ([Security.Principal.WindowsIdentity]::GetCurrent())
-if (-not $yo.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { Write-Host 'Abre Pruebas_Clonador.bat y acepta el permiso de administrador.' -ForegroundColor Red; return }
+if (-not $yo.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { Write-Host 'Esta prueba necesita permiso de administrador.' -ForegroundColor Red; if ($Automatico) { exit 1 }; return }
 $carpeta = Join-Path $env:LOCALAPPDATA ('OptimizadorW11\prueba_clon_' + [guid]::NewGuid().ToString('N'))
 $libre = (New-Object IO.DriveInfo -ArgumentList $carpeta.Substring(0, 1)).AvailableFreeSpace
-if ($libre -lt 4GB) { Write-Host 'Hacen falta 4 GB libres para esta prueba.' -ForegroundColor Red; return }
+if ($libre -lt 4GB) { Write-Host 'Hacen falta 4 GB libres para esta prueba.' -ForegroundColor Red; if ($Automatico) { exit 1 }; return }
 Write-Host "Se crean dos discos virtuales en $carpeta y se clona uno en otro. No se toca ningún disco físico.`nPueden aparecer unidades nuevas unos segundos: no las abras.`n"
 New-Item -ItemType Directory -Path $carpeta -Force | Out-Null
 $rutas = @{ Origen = (Join-Path $carpeta 'origen.vhdx'); Destino = (Join-Path $carpeta 'destino.vhdx') }
@@ -91,3 +93,5 @@ $malas = @($resultados | Where-Object { $_ -like '`[FALLA*' }).Count
 $resultados.Add("FALLOS: $malas"); [IO.File]::WriteAllLines($salida, $resultados.ToArray(), (New-Object Text.UTF8Encoding -ArgumentList $true))
 Write-Host "`nFALLOS: $malas. Guardado en $salida"
 if ($malas) { Write-Host 'No uses Clonar todavía. Envía pruebas_clonador.txt.' -ForegroundColor Red } else { Write-Host 'Falta lo que esta prueba no puede ver: que un disco clonado arranque.' }
+if ($Automatico) { exit ([int]($malas -gt 0)) }
+Write-Host 'Ya puedes cerrar esta ventana.'
