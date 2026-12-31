@@ -84,6 +84,20 @@ try {
         Comprobar "${estilo}: tabla de particiones correcta" ("$((Get-Disk -Number $d.Numero).PartitionStyle)" -eq $estilo)
         Remove-PartitionAccessPath -DiskNumber $d.Numero -PartitionNumber $q.PartitionNumber -AccessPath "${ld}:"
     }
+    Write-Host "`n== Reducir una unidad y crear otra =="
+    if ((Get-Virtual $rutas.Origen).Number -eq $o) {
+        $f1 = Get-FichaDisco $o; $w1 = @($f1.Particiones | Where-Object { $_.Letra -eq $lo })[0]; $fin = [int64][Math]::Floor($f1.Tamano / 1MB) * 1MB - 1MB
+        $foto = { @((Get-FichaDisco $o).Particiones | ForEach-Object { "$($_.Inicio)/$($_.Tamano)" }) -join ',' }; $f0 = & $foto
+        $t = ''; try { [void](Invoke-ReducirYCrear $f1 $w1.Inicio 80MB ($w1.Inicio + 80MB) ($fin - $w1.Inicio - 80MB) 'Datos') } catch { $t = $_.Exception.Message }
+        Comprobar 'Reducir demasiado: se niega y no cambia nada' ($t -match 'No se hizo nada' -and (& $foto) -eq $f0) $t
+        $hueco = [int64]1100MB; $t = ''; $r = $null
+        try { $r = Invoke-ReducirYCrear $f1 $w1.Inicio ($fin - $hueco - $w1.Inicio) ($fin - $hueco) $hueco 'Datos' } catch { $t = $_.Exception.Message }
+        Comprobar 'Reduce la unidad y crea la partición del tamaño exacto' ($r -and $r.Tamano -eq $hueco -and $r.TamReducida -lt $w1.Tamano) "$t $($r.TamReducida) y $($r.Tamano)"
+        $luego = Get-Huellas "${lo}:"; $mal = @($antes.Keys | Where-Object { $luego[$_] -ne $antes[$_] })
+        Comprobar 'Los archivos de la unidad reducida siguen idénticos' ($mal.Count -eq 0 -and $luego.Count -eq $antes.Count) "$($luego.Count) archivos, $($mal.Count) distintos"
+        Comprobar 'La unidad reducida no tiene errores' ("$(Repair-Volume -DriveLetter $lo -Scan)" -eq 'NoErrorsFound')
+        if ($r) { Set-Content -LiteralPath "$($r.Letra):\prueba.txt" -Value 'x'; Comprobar 'La partición nueva se puede usar' (Test-Path -LiteralPath "$($r.Letra):\prueba.txt") }
+    }
     $quedan = @(Get-CimInstance Win32_ShadowCopy | Where-Object { "$($_.VolumeName)" -eq "$((Get-Volume -DriveLetter $lo).Path)" })
     Comprobar 'No quedan instantáneas de la prueba' ($quedan.Count -eq 0) "$($quedan.Count)"
 } catch { Comprobar 'La prueba termina sin errores' $false "línea $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.GetBaseException().Message)" }

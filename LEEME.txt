@@ -40,8 +40,14 @@ PULSO DE DISCO (OPCIÓN 13)
      y lentas, y qué archivo está en cada zona ilegible. Solo lee; no repara. La
      rápida mira una muestra; la completa lee todo el disco. Necesita administrador.
    - Características: conexión, formato, TRIM, caché, sectores y más.
-   - Particiones: tamaños exactos, y crear una partición del tamaño que pidas. Solo
-     usa espacio sin asignar: no reduce, no borra y no formatea las que ya tienes.
+   - Particiones: tamaños exactos, y crear una partición del tamaño que pidas. Si no
+     hay sitio, reduce antes una unidad NTFS (por ejemplo C:) y crea la nueva detrás.
+     Tus archivos se quedan, pero Windows puede moverlos dentro del disco: haz antes
+     una copia de lo importante, conecta el cargador y no apagues el equipo.
+     Antes de cambiar nada busca errores en la unidad y comprueba el mínimo que
+     permite Windows. A la de Windows le deja al menos 15 GB libres. No reduce
+     unidades con BitLocker. Necesita modo real y administrador.
+     La partición nueva está en el mismo disco: no sirve como respaldo.
    - Clonar: ver el apartado siguiente.
    - Copia: guarda una imagen completa del disco en otro disco NTFS, sin borrar lo
      que tenga. Usa wbadmin, de Windows. NO arranca al enchufarlo (para eso es Clonar):

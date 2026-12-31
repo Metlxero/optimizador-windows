@@ -29,7 +29,7 @@ una imagen completa del disco en otro disco, sin borrar lo que tenga.
 
 **Clonar** copia Windows, programas y archivos a otro disco y prepara el arranque en **MBR** o **GPT**, a elegir.
 **Borra por completo el disco de destino**, tras escribir una frase de confirmación. También se pueden crear
-particiones, solo en espacio sin asignar. Antes de clonar, pulsa
+particiones del tamaño exacto; si no hay sitio, reduce antes una unidad NTFS como C:, con confirmación. Antes de clonar, pulsa
 **Probar sin riesgo**: clona entre dos discos virtuales sin tocar los tuyos.
 
 No toca Defender, el firewall, Windows Update, los controladores ni los servicios.

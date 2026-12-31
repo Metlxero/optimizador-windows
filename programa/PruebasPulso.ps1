@@ -241,6 +241,30 @@ try {
         }
     }
     Comprobar 'Particiones al azar: ninguna pisa a otra ni se sale del disco' ($malos.Count -eq 0 -and $creadas -gt 50) "$creadas creadas en simulación; $(@($malos | Select-Object -First 3) -join '; ')"
+    # -------------------------------------------------- Reducir una unidad para hacer sitio
+    $hp = @(@{ Numero = 1; Letra = $null; Tipo = 'FAT32 XINT13'; Inicio = [int64]1048576; Tamano = [int64]104857600; Sistema = 'FAT32'; Libre = [int64]0; Cifrado = '' }, @{ Numero = 2; Letra = 'C'; Tipo = 'IFS'; Inicio = [int64]105906176; Tamano = [int64]239948791808; Sistema = 'NTFS'; Libre = [int64](150 * $gib); Cifrado = '' })
+    $pl = Get-PlanParticion 70 'GB como los muestra Windows' $hp 240057409536 'MBR'; $re = $pl.Reducir
+    Comprobar 'Disco lleno como el del HP: propone reducir C: lo justo' (-not $pl.Cabe -and $re.Letra -eq 'C' -and $re.Bytes -eq 71681 * 1MB -and $re.InicioParte + $re.TamNuevo -eq $re.Inicio -and $re.Inicio % 1MB -eq 0 -and $re.Inicio + $re.Bytes -le 240057409536 - 1MB) $pl.Motivo
+    $x = Get-PlanReduccion $hp 240057409536 (140 * 1GB) 'C'; Comprobar 'No deja a Windows con menos de 15 GB libres' (-not $x.Plan -and $x.De -eq 'C' -and $x.Maximo -gt 130 * 1GB -and $x.Maximo -lt 136 * 1GB) "máximo $($x.Maximo / 1GB) GB"
+    $hp[1].Cifrado = 'cifrada con BitLocker'; Comprobar 'No propone reducir una unidad con BitLocker' (-not (Get-PlanParticion 70 'GB de fabricante' $hp 240057409536 'MBR').Reducir); $hp[1].Cifrado = ''
+    $hp[1].Sistema = 'FAT32'; Comprobar 'No propone reducir si no es NTFS' (-not (Get-PlanParticion 70 'GB de fabricante' $hp 240057409536 'MBR').Reducir); $hp[1].Sistema = 'NTFS'
+    $malos = @(); $reducidas = 0
+    foreach ($k in 1..$(if ($pulsoCasos) { $pulsoCasos } else { 60 })) {
+        [int64]$tam = $azar.Next(100, 2000) * [int64]1000000000; $lista = @(); [int64]$pos = 1048576
+        foreach ($j in 1..$azar.Next(1, 5)) {
+            [int64]$ini = $pos + $azar.Next(0, 3000) * 4096; [int64]$largo = [int64]($azar.NextDouble() * $tam / 3 / 4096) * 4096 + 1GB
+            if ($ini + $largo -lt $tam - 1048576) { $lista += @{ Numero = $j; Letra = "$('CDEF'[$j - 1])"; Tipo = 'IFS'; Sistema = 'NTFS'; Inicio = $ini; Tamano = $largo; Libre = [int64]($azar.NextDouble() * $largo); Cifrado = '' }; $pos = $ini + $largo }
+        }
+        foreach ($j in 1..12) {
+            [int64]$pide = $azar.Next(8, 400000) * [int64]1048576; $x = (Get-PlanReduccion $lista $tam $pide).Plan
+            if (-not $x) { continue }
+            $reducidas++; $una = @($lista | Where-Object { $_.Inicio -eq $x.InicioParte })[0]
+            if ($x.InicioParte + $x.TamNuevo -gt $x.Inicio -or $x.TamNuevo -ge $una.Tamano -or $x.TamNuevo % 4096 -ne 0 -or $x.Inicio % 1048576 -ne 0 -or $x.Inicio + $pide -gt $tam - 1048576) { $malos += 'medidas' }
+            if ($x.TamNuevo - ($una.Tamano - $una.Libre) -lt $x.TamNuevo / 10 - 1) { $malos += 'deja sin espacio' }
+            foreach ($q in $lista) { if ($q.Inicio -ne $x.InicioParte -and $x.Inicio -lt $q.Inicio + $q.Tamano -and $q.Inicio -lt $x.Inicio + $pide) { $malos += 'pisa otra' } }
+        }
+    }
+    Comprobar 'Reducciones al azar: ni pisan otra partición ni quitan espacio ocupado' ($malos.Count -eq 0 -and $reducidas -gt 50) "$reducidas en simulación; $(@($malos | Select-Object -First 3) -join '; ')"
     $crea = @([regex]::Matches([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'PulsoDisco.ps1')), '(?i)\b(New|Remove|Resize|Set)-Partition\b|\bFormat-Volume\b|\bdiskpart\b|\bClear-Disk\b|\bInitialize-Disk\b'))
     Comprobar 'El programa no contiene órdenes que cambien particiones' ($crea.Count -eq 0)
 
@@ -283,6 +307,10 @@ try {
     $borran = @($clonAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -match '^(Clear-Disk|Initialize-Disk|Remove-Partition)$' }, $true))
     $mira = @($clonAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Test-MismoDisco' }, $true) | Where-Object { $_.Extent.StartOffset -lt $borran[0].Extent.StartOffset })
     Comprobar 'Antes de borrar vuelve a comprobar que es el disco elegido' ($borran.Count -eq 3 -and $mira.Count -ge 1)
+    $fr = @($clonAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-ReducirYCrear' }, $true))[0]
+    $orden = @($fr.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $_.GetCommandName() })
+    $corta = [array]::IndexOf($orden, 'Resize-Partition')
+    Comprobar 'Antes de reducir revisa el disco, la unidad, el cargador y el mínimo de Windows' ($corta -gt 0 -and -not @('Test-MismoDisco', 'Test-Enchufado', 'Repair-Volume', 'Get-PartitionSupportedSize' | Where-Object { $i = [array]::IndexOf($orden, $_); $i -lt 0 -or $i -gt $corta }).Count)
 
     # --------------------------------------------------------------- Seguridad
     Titulo 'Pulso de Disco: seguridad'

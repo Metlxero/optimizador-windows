@@ -1,6 +1,6 @@
 ﻿# Clonador de Pulso de Disco: copia el disco de Windows a otro disco y lo deja listo para arrancar (MBR o GPT).
 # BORRA POR COMPLETO el disco de destino. El disco original solo se lee; se le crea una instantánea temporal
-# que se quita al final. También crea particiones nuevas, solo en espacio sin asignar.
+# que se quita al final. También crea particiones nuevas y, si hace falta sitio, reduce antes una unidad NTFS.
 # No descarga ni instala nada: usa las herramientas de Windows.
 #Requires -Version 5.1
 
@@ -573,4 +573,60 @@ function New-ParticionLibre($Ficha, [int64]$Inicio, [int64]$Tamano, $Etiqueta) {
     $hecha = @($luego.Particiones | Where-Object { $_.Inicio -eq $Inicio })
     if ($hecha.Count -ne 1 -or $hecha[0].Sistema -ne 'NTFS') { throw 'No se pudo confirmar la partición nueva.' }
     return [pscustomobject]@{ Letra = $letra; Tamano = $hecha[0].Tamano }
+}
+
+function Test-Enchufado {
+    # Falso solo si Windows dice que el equipo está gastando batería.
+    try { return -not @(Get-CimInstance Win32_Battery | Where-Object { $_.BatteryStatus -eq 1 }).Count } catch { return $true }
+}
+
+function Invoke-ReducirYCrear($Ficha, [int64]$InicioParte, [int64]$TamNuevo, [int64]$Inicio, [int64]$Bytes, $Etiqueta) {
+    # Reduce UNA unidad NTFS y crea la partición nueva en el sitio que deja. Todo se comprueba antes de cambiar nada.
+    $n = $Ficha.Numero; $ahora = Get-FichaDisco $n
+    if (-not (Test-MismoDisco $Ficha $ahora)) { throw 'El disco ha cambiado desde que se leyó. Pulsa Actualizar. No se hizo nada.' }
+    if ($ahora.Estilo -ne 'GPT' -and $ahora.Estilo -ne 'MBR') { throw 'El disco no tiene tabla de particiones. No se hizo nada.' }
+    $era = @($Ficha.Particiones | Where-Object { $_.Inicio -eq $InicioParte }); $p = @($ahora.Particiones | Where-Object { $_.Inicio -eq $InicioParte })
+    if ($era.Count -ne 1 -or $p.Count -ne 1 -or $era[0].Tamano -ne $p[0].Tamano) { throw 'Las particiones han cambiado desde que se leyeron. Pulsa Actualizar. No se hizo nada.' }
+    $p = $p[0]
+    if (-not $p.Letra -or $p.Sistema -ne 'NTFS' -or $p.Extendida -or $p.Tipo -eq 'Logical') { throw 'Solo se puede reducir una unidad NTFS con letra. No se hizo nada.' }
+    if ($TamNuevo -le 0 -or $TamNuevo -ge $p.Tamano -or $InicioParte + $TamNuevo -gt $Inicio -or $TamNuevo % 4096 -ne 0 -or $Bytes -lt 8 * $ClonMiB -or $Inicio % $ClonMiB -ne 0 -or $Bytes % $ClonMiB -ne 0 -or $Inicio + $Bytes -gt $ahora.Tamano - $ClonMiB) { throw 'Tamaño o posición no válidos. No se hizo nada.' }
+    foreach ($q in $ahora.Particiones) { if ($q.Inicio -ne $InicioParte -and $Inicio -lt $q.Inicio + $q.Tamano -and $q.Inicio -lt $Inicio + $Bytes) { throw "Ese sitio ya lo ocupa la partición $($q.Numero). No se hizo nada." } }
+    if ($ahora.Estilo -eq 'MBR' -and @($ahora.Particiones | Where-Object { $_.Tipo -ne 'Logical' }).Count -ge 4) { throw 'La tabla MBR de este disco ya tiene 4 particiones. No se hizo nada.' }
+    if ($TamNuevo - $p.Usado -lt $TamNuevo / 10) { throw "$($p.Letra): se quedaría casi sin espacio libre. Pide una partición más pequeña. No se hizo nada." }
+    $lee = New-MedioDisco $n $false; $s = New-Object byte[] 4096
+    try { $lee.Leer($InicioParte, $s, 4096) } finally { $lee.Dispose() }
+    if ([Text.Encoding]::ASCII.GetString($s, 3, 8) -eq '-FVE-FS-') { throw "$($p.Letra): está cifrada con BitLocker. No se hizo nada." }
+    if (-not (Test-Enchufado)) { throw 'El equipo está usando la batería. Conecta el cargador y vuelve a intentarlo. No se hizo nada.' }
+
+    Mantener-Despierto $true
+    try {
+        # Repair-Volume -Scan solo busca errores; no repara.
+        $sano = "$(Repair-Volume -DriveLetter $p.Letra -Scan)"
+        if ($sano -ne 'NoErrorsFound') { throw "Windows encontró errores en $($p.Letra): ($sano). Repáralos antes con chkdsk. No se hizo nada." }
+        $min = [int64](Get-PartitionSupportedSize -DiskNumber $n -PartitionNumber $p.Numero).SizeMin
+        if ($TamNuevo -lt $min) {
+            $max = [int64][Math]::Floor([decimal]($Inicio + $Bytes - $InicioParte - $min) / $ClonMiB) - 1
+            throw ("Windows no puede reducir tanto $($p.Letra):, porque hay archivos que no puede mover. La partición nueva puede tener como mucho unos {0:N0} MB. No se hizo nada." -f [Math]::Max([int64]0, $max))
+        }
+        $otras = @($ahora.Particiones | Where-Object { $_.Inicio -ne $InicioParte } | ForEach-Object { "$($_.Inicio)/$($_.Tamano)" }) -join ','
+        $fallo = ''
+        try { Resize-Partition -DiskNumber $n -PartitionNumber $p.Numero -Size ([uint64]$TamNuevo) } catch { $fallo = $_.Exception.Message }
+        $medio = Get-FichaDisco $n; $m = @($medio.Particiones | Where-Object { $_.Inicio -eq $InicioParte })
+        if ($m.Count -ne 1 -or $m[0].Sistema -ne 'NTFS' -or (@($medio.Particiones | Where-Object { $_.Inicio -ne $InicioParte } | ForEach-Object { "$($_.Inicio)/$($_.Tamano)" }) -join ',') -ne $otras) { throw "Las particiones no han quedado como se esperaba. No sigas y míralo en el Administrador de discos. $fallo" }
+        if ($fallo) {
+            if ($m[0].Tamano -eq $p.Tamano) { throw "Windows no pudo reducir $($p.Letra): y la dejó como estaba. $fallo" }
+            throw ("Windows falló al reducir $($p.Letra):, que ahora mide {0:N0} MB. No se creó la partición nueva. $fallo" -f ($m[0].Tamano / $ClonMiB))
+        }
+        if ($InicioParte + $m[0].Tamano -gt $Inicio) { throw "Windows redujo $($p.Letra): menos de lo pedido. No se creó la partición nueva." }
+
+        try { $r = New-ParticionLibre $medio $Inicio $Bytes $Etiqueta }
+        catch {
+            $porque = $_.Exception.Message; $hay = Get-FichaDisco $n
+            if (@($hay.Particiones | Where-Object { $_.Inicio -ge $Inicio -and $_.Inicio -lt $Inicio + $Bytes }).Count) { throw "$($p.Letra): se redujo bien, pero la partición nueva no se terminó. $porque" }
+            try { Resize-Partition -DiskNumber $n -PartitionNumber $m[0].Numero -Size ([uint64]$p.Tamano) }
+            catch { throw "$($p.Letra): se redujo, pero no se creó la partición nueva ni se pudo devolver el espacio, que queda sin asignar. $porque" }
+            throw "No se pudo crear la partición nueva. $($p.Letra): ha vuelto a su tamaño de antes. $porque"
+        }
+        return [pscustomobject]@{ Letra = $r.Letra; Tamano = $r.Tamano; Reducida = $p.Letra; TamReducida = $m[0].Tamano }
+    } finally { Mantener-Despierto $false }
 }

@@ -1166,6 +1166,28 @@ function Get-Huecos($Particiones, [int64]$Tamano) {
     if ($fin - $pos -ge $mib) { [pscustomobject]@{ Inicio = $pos; Tamano = [int64]($fin - $pos) } }
 }
 
+function Get-PlanReduccion($Particiones, [int64]$Tamano, [int64]$Bytes, $DeWindows = 'C') {
+    # Qué unidad NTFS conviene reducir para que quepan $Bytes justo detrás. Le deja libre al menos el 10 % (y 15 GB a la de Windows).
+    $mib = [int64]1048576; $fin = [int64]([Math]::Floor([decimal]($Tamano - $mib) / $mib)) * $mib
+    $orden = @($Particiones | Where-Object { $_ } | Sort-Object { [int64]$_.Inicio }); $mejor = $null; $tope = [int64]0; $de = ''
+    foreach ($p in $orden) {
+        if (-not $p.Letra -or $p.Sistema -ne 'NTFS' -or $p.Tipo -in 'Logical', 'Extended' -or $null -eq $p.Libre -or $p.Cifrado -like 'cifrada*' -or [int64]$p.Inicio % 4096 -ne 0) { continue }
+        $fuera = [int64]$p.Inicio + [int64]$p.Tamano     # las que están dentro de una extendida no se tocan
+        if (@($orden | Where-Object { [int64]$_.Inicio -lt [int64]$p.Inicio -and [int64]$_.Inicio + [int64]$_.Tamano -ge $fuera }).Count) { continue }
+        $sigue = @($orden | Where-Object { [int64]$_.Inicio -gt [int64]$p.Inicio })[0]
+        $limite = $fin; if ($sigue) { $limite = [Math]::Min($fin, [int64]([Math]::Floor([decimal]$sigue.Inicio / $mib)) * $mib) }
+        $usado = [int64]$p.Tamano - [int64]$p.Libre
+        $minimo = [Math]::Ceiling([decimal]$usado / 0.9); if ("$($p.Letra)" -eq "$DeWindows") { $minimo = [Math]::Max([decimal]$minimo, [decimal]($usado + 15GB)) }
+        $cabe = [int64]([Math]::Floor(([decimal]$limite - [int64]$p.Inicio - $minimo) / $mib)) * $mib
+        if ($cabe -gt $tope) { $tope = $cabe; $de = "$($p.Letra)" }
+        $inicio = $limite - $Bytes; $nuevo = $inicio - [int64]$p.Inicio
+        if ($cabe -lt $Bytes -or $nuevo -ge [int64]$p.Tamano) { continue }
+        $libre = $nuevo - $usado
+        if (-not $mejor -or $libre -gt $mejor.LibreLuego) { $mejor = [pscustomobject]@{ Letra = "$($p.Letra)"; InicioParte = [int64]$p.Inicio; TamActual = [int64]$p.Tamano; TamNuevo = [int64]$nuevo; Inicio = [int64]$inicio; Bytes = $Bytes; LibreLuego = [int64]$libre } }
+    }
+    return [pscustomobject]@{ Plan = $mejor; Maximo = $tope; De = $de }
+}
+
 function Get-PlanParticion([decimal]$Cantidad, $Unidad, $Particiones, [int64]$Tamano, $Estilo) {
     # Qué cifra escribir en Windows para obtener ese tamaño, y si cabe. Windows trabaja en MB de 1 048 576 bytes.
     $mib = [decimal]1048576
@@ -1173,15 +1195,22 @@ function Get-PlanParticion([decimal]$Cantidad, $Unidad, $Particiones, [int64]$Ta
     $mb = [int64][Math]::Ceiling($pedidos / $mib)
     if ($Unidad -like '*Windows') { $mb++ }       # NTFS se queda un poco: sin este MB se vería, por ejemplo, 99,9 en vez de 100
     $bytes = [int64]($mb * $mib)
-    $r = [ordered]@{ MB = $mb; Bytes = $bytes; Pedidos = [int64]$pedidos; Sobra = [int64]($bytes - $pedidos); GiB = $bytes / 1GB; GB = $bytes / 1e9; Cabe = $false; Inicio = $null; Motivo = ''; MayorHueco = [int64]0 }
+    $r = [ordered]@{ MB = $mb; Bytes = $bytes; Pedidos = [int64]$pedidos; Sobra = [int64]($bytes - $pedidos); GiB = $bytes / 1GB; GB = $bytes / 1e9; Cabe = $false; Inicio = $null; Motivo = ''; MayorHueco = [int64]0; Reducir = $null }
     $huecos = @(Get-Huecos $Particiones $Tamano)
     if ($huecos.Count) { $r.MayorHueco = [int64]($huecos | Measure-Object Tamano -Maximum).Maximum }
     $sirven = @($huecos | Where-Object { $_.Tamano -ge $bytes } | Sort-Object Tamano)
     $primarias = @($Particiones | Where-Object { $_ -and $_.Tipo -ne 'Logical' }).Count
     if ($Cantidad -le 0) { $r.Motivo = 'Escribe un tamaño mayor que 0.' }
-    elseif (-not $huecos.Count) { $r.Motivo = 'No hay espacio sin asignar: antes habría que reducir una partición.' }
-    elseif (-not $sirven.Count) { $r.Motivo = 'No cabe: el mayor hueco sin asignar tiene {0:N0} MB.' -f [Math]::Floor($r.MayorHueco / 1MB) }
     elseif ($Estilo -eq 'MBR' -and $primarias -ge 4) { $r.Motivo = 'La tabla MBR de este disco ya tiene el máximo de 4 particiones.' }
+    elseif (-not $sirven.Count) {
+        $r.Motivo = 'No cabe: no hay espacio sin asignar.'
+        if ($huecos.Count) { $r.Motivo = 'No cabe: el mayor hueco sin asignar tiene {0:N0} MB.' -f [Math]::Floor($r.MayorHueco / 1MB) }
+        $windows = 'C'; if ($env:SystemDrive) { $windows = $env:SystemDrive.Substring(0, 1) }
+        $x = Get-PlanReduccion $Particiones $Tamano $bytes $windows
+        if ($x.Plan -and $Estilo -eq 'MBR' -and $x.Plan.Inicio + $bytes -gt 2199023255552) { $r.Motivo = 'La tabla MBR no puede pasar de 2 TB.' }
+        elseif ($x.Plan) { $r.Reducir = $x.Plan; $r.Motivo = 'Se reducirá {0}: de {1:N2} a {2:N2} GB para hacer sitio.' -f $x.Plan.Letra, ($x.Plan.TamActual / 1GB), ($x.Plan.TamNuevo / 1GB) }
+        elseif ($x.Maximo -ge 8 * 1MB -and $x.Maximo -gt $r.MayorHueco) { $r.Motivo = 'No cabe. Reduciendo {0}: se pueden sacar como mucho unos {1:N0} MB.' -f $x.De, ($x.Maximo / 1MB) }
+    }
     elseif ($Estilo -eq 'MBR' -and ($sirven[0].Inicio + $bytes) -gt 2199023255552) { $r.Motivo = 'La tabla MBR no puede pasar de 2 TB.' }
     else { $r.Cabe = $true; $r.Inicio = [int64]$sirven[0].Inicio; $r.Motivo = 'Cabe en el espacio sin asignar.' }
     return [pscustomobject]$r
@@ -1666,6 +1695,23 @@ function New-Tema {
     }
 }
 
+function Test-Admin {
+    try { return ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { return $false }
+}
+function Lanzar-Admin($Ruta, $Extra) {
+    # Windows muestra su aviso de siempre: el permiso lo das tú, nunca se salta.
+    Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList "-NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Ruta`"$Extra"
+    $UI.Form.Close()
+}
+function Pedir-Admin($Ruta = $PulsoRuta, $Extra = '') {
+    # Verdadero si ya hay permiso. Si no, ofrece cerrar y volver a abrir con él.
+    if ($UI.EsAdmin) { return $true }
+    if ((Preguntar "Para esto hace falta permiso de administrador, y esta ventana se abrió sin él.`n`n¿Volver a abrirla con permiso? Windows te pedirá que lo aceptes." 'YesNo' 'Warning') -eq 'Yes') {
+        try { Lanzar-Admin $Ruta $Extra } catch { [void](Preguntar 'No se dio el permiso de administrador. No se ha cambiado nada.' 'OK' 'Warning') }
+    }
+    return $false
+}
+
 function Avisar-Error($Registro, $Que) {
     $m = $Registro.Exception.GetBaseException().Message
     $UI.UltimoError = "${Que}: $m"
@@ -2133,8 +2179,10 @@ function Calcular-Particion {
     if ($d -and $d.Lectura.Ficha -and $d.Lectura.Tamano) {
         $f = $d.Lectura.Ficha
         $UI.PPlan = Get-PlanParticion ([decimal]$UI.PCantidad.Value) "$($UI.PUnidad.SelectedItem)" $f.Particiones $d.Lectura.Tamano $f.Estilo
-        if (@($f.Errores | Where-Object { $_ -and $_[0] -eq 'Particiones' }).Count) { $UI.PPlan.Cabe = $false; $UI.PPlan.Motivo = 'No se pudieron leer las particiones: no se sabe si cabe.' }
+        if (@($f.Errores | Where-Object { $_ -and $_[0] -eq 'Particiones' }).Count) { $UI.PPlan.Cabe = $false; $UI.PPlan.Reducir = $null; $UI.PPlan.Motivo = 'No se pudieron leer las particiones: no se sabe si cabe.' }
     }
+    $UI.PBoton.Text = 'Crear la partición'
+    if ($UI.PPlan -and $UI.PPlan.Reducir) { $UI.PBoton.Text = "Reducir $($UI.PPlan.Reducir.Letra): y crear" }
     $UI.PCalculo.Refresh()
 }
 
@@ -2220,6 +2268,7 @@ function Pulsar-Copia {
     $d = Get-DiscoActual
     if (-not $d) { [void](Preguntar 'No hay ningún disco elegido.'); return }
     if ($UI.CDestino.SelectedIndex -lt 0) { [void](Preguntar 'Conecta otro disco con formato NTFS y pulsa Actualizar.'); return }
+    if (-not (Pedir-Admin)) { return }
     $programa = "$env:SystemRoot\System32\wbadmin.exe"
     if (-not (Test-Path -LiteralPath $programa)) { [void](Preguntar 'Este Windows no trae la herramienta de copia (wbadmin). No se hizo nada.' 'OK' 'Warning'); return }
     $u = $UI.CUnidades[$UI.CDestino.SelectedIndex]; $letra = $u.Name.Substring(0, 1)
@@ -2360,6 +2409,7 @@ function Pulsar-ProbarClon {
     $o = Get-Ocupado
     if ($o) { [void](Preguntar "Espera a que termine $o."); return }
     if ($SinVelocidad) { [void](Preguntar 'En modo simulación no se crean archivos. Pasa a modo real en el optimizador y vuelve a abrir esta ventana.'); return }
+    if (-not (Pedir-Admin)) { return }
     if ((Preguntar "Se crearán dos discos virtuales (archivos) y se clonará uno en otro, en MBR y en GPT. Tus discos no se tocan.`n`nHacen falta 4 GB libres y se borra todo al acabar. ¿Empezar?" 'YesNo') -ne 'Yes') { return }
     Start-Process -FilePath 'powershell.exe' -ArgumentList "-NoProfile -NoExit -ExecutionPolicy Bypass -File `"$(Join-Path (Split-Path $PulsoRuta) 'PruebasClonador.ps1')`""
     Anotar-Pulso 'INICIO' 'prueba del clonador con discos virtuales'
@@ -2387,6 +2437,7 @@ function Pulsar-Clon {
     if ($aviso) { $texto += "`n`n$aviso" }
     $texto += "`n`nPuede tardar horas. Deja el cargador puesto, cierra los programas y no desconectes ningún disco."
     if ($SinVelocidad) { [void](Preguntar "SIMULACIÓN: no se hace nada. En modo real pasaría esto:`n`n$texto"); return }
+    if (-not (Pedir-Admin)) { return }
     if (-not (Pedir-Frase $texto (Get-FraseClon $destino))) { [void](Preguntar 'No se escribió la frase exacta. No se ha borrado nada.'); return }
     $puente = [hashtable]::Synchronized(@{ Cola = (New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'); Motor = $null; Paso = 'Empezando…'; Parada = $false; Resultado = $null; Error = ''; Borrado = $false; Avisos = @() })
     $ps = [powershell]::Create()
@@ -2431,13 +2482,27 @@ function Pulsar-Crear {
     $o = Get-Ocupado; $d = Get-DiscoActual; $p = $UI.PPlan
     if ($o) { [void](Preguntar "Espera a que termine $o."); return }
     if (-not $d -or -not $p -or $null -eq $d.Lectura.Numero) { [void](Preguntar 'No hay ningún disco elegido.'); return }
-    if (-not $p.Cabe) { [void](Preguntar "$($p.Motivo)`n`nEste programa solo crea particiones en espacio sin asignar: no reduce ni borra las que ya existen." 'OK' 'Warning'); return }
+    $m = $p.Reducir
+    if (-not $p.Cabe -and -not $m) { [void](Preguntar "$($p.Motivo)`n`nNo se ha cambiado nada." 'OK' 'Warning'); return }
     $texto = "Se va a crear en el disco $($d.Lectura.Numero), $($d.Lectura.Modelo), una partición NTFS vacía de {0:N0} MB ({1:N0} bytes exactos).`n`nSolo usa espacio sin asignar; las particiones que ya tienes no se tocan." -f $p.MB, $p.Bytes
-    if ($SinVelocidad) { [void](Preguntar "SIMULACIÓN: no se hace nada.`n`n$texto"); return }
-    if ((Preguntar "$texto`n`n¿Crearla?" 'YesNo' 'Warning') -ne 'Yes') { return }
+    $final = '¿Crearla?'
+    if ($m) {
+        $texto = "Se reducirá {0}: de {1:N2} a {2:N2} GB y detrás se creará una partición NTFS vacía de {3:N0} MB, en el disco $($d.Lectura.Numero), $($d.Lectura.Modelo).`n`nTus archivos se quedan en {0}:, pero Windows puede moverlos dentro del disco. Si el equipo se apaga a mitad, puedes perder datos: guarda antes una copia de lo importante y conecta el cargador.`n`nPrimero se revisa {0}: y, si algo no está bien, no se cambia nada. Puede tardar varios minutos." -f $m.Letra, ($m.TamActual / 1GB), ($m.TamNuevo / 1GB), $p.MB
+        $final = "¿Reducir $($m.Letra): y crear la partición?"
+    }
+    if ($SinVelocidad) { [void](Preguntar "SIMULACIÓN: no se hace nada. Para hacerlo, pasa a modo real en el optimizador y vuelve a abrir esta ventana.`n`n$texto"); return }
+    if (-not (Pedir-Admin)) { return }
+    if ((Preguntar "$texto`n`n$final" 'YesNo' 'Warning') -ne 'Yes') { return }
     $ficha = Get-FichaDisco $d.Lectura.Numero
     if ($ficha.Tamano -ne $d.Lectura.Tamano) { [void](Preguntar 'El disco ha cambiado. Pulsa Actualizar. No se hizo nada.' 'OK' 'Warning'); return }
     $ps = [powershell]::Create()
+    if ($m) {
+        [void]$ps.AddScript({ param($Ruta, $Ficha, $Parte, $Nuevo, $Inicio, $Bytes) . $Ruta; Invoke-ReducirYCrear $Ficha $Parte $Nuevo $Inicio $Bytes 'Datos' }.ToString()).AddArgument((Join-Path (Split-Path $PulsoRuta) 'Clonador.ps1')).AddArgument($ficha).AddArgument($m.InicioParte).AddArgument($m.TamNuevo).AddArgument($m.Inicio).AddArgument($m.Bytes)
+        Anotar-Pulso 'INICIO' "reducir $($m.Letra): y crear partición de $($p.MB) MB en $($d.Lectura.Modelo)"
+        $UI.PBoton.Enabled = $false; $UI.Estado.Text = "Revisando y reduciendo $($m.Letra):… Puede tardar varios minutos. No apagues el equipo."
+        $UI.Crea = @{ Ps = $ps; Espera = $ps.BeginInvoke() }
+        return
+    }
     [void]$ps.AddScript({ param($Ruta, $Ficha, $Inicio, $Bytes) . $Ruta; New-ParticionLibre $Ficha $Inicio $Bytes 'Datos' }.ToString()).AddArgument((Join-Path (Split-Path $PulsoRuta) 'Clonador.ps1')).AddArgument($ficha).AddArgument($p.Inicio).AddArgument($p.Bytes)
     Anotar-Pulso 'INICIO' "crear partición de $($p.MB) MB en $($d.Lectura.Modelo)"
     $UI.PBoton.Enabled = $false; $UI.Estado.Text = 'Creando la partición…'
@@ -2449,6 +2514,7 @@ function Terminar-Crear {
     try { $r = @($k.Ps.EndInvoke($k.Espera))[0] } catch { $m = $_.Exception.GetBaseException().Message } finally { $k.Ps.Dispose() }
     if ($r -and -not $m) {
         $UI.Estado.Text = 'Partición creada: {0}: con {1:N0} bytes.' -f $r.Letra, $r.Tamano
+        if ($r.Reducida) { $UI.Estado.Text += ' {0}: mide ahora {1:N2} GB.' -f $r.Reducida, ($r.TamReducida / 1GB) }
         Anotar-Pulso 'HECHO' $UI.Estado.Text; [void](Preguntar $UI.Estado.Text)
     } else {
         $UI.Estado.Text = 'No se completó la partición.'
@@ -2542,6 +2608,7 @@ function Pulsar-Superficie {
     if ($o) { [void](Preguntar "Espera a que termine $o."); return }
     $d = Get-DiscoActual
     if (-not $d -or $null -eq $d.Lectura.Numero) { [void](Preguntar 'No hay ningún disco que se pueda revisar.'); return }
+    if (-not (Pedir-Admin $PulsoRuta $(if ($SinVelocidad) { ' -SinVelocidad' }))) { return }
     $completa = $UI.STipo.SelectedIndex -eq 1
     $texto = "Se va a LEER el disco $($d.Lectura.Modelo). No se escribe ni se cambia nada en él.`n`n"
     if ($completa) { $texto += "La revisión completa lee todo el disco. Puede tardar desde varios minutos hasta horas; puedes pararla cuando quieras.`n`n" }
@@ -3094,7 +3161,7 @@ function New-Lateral($Marca, $Paginas, $BotonInferior) {
 function New-Ventana {
     Cargar-Ventanas
     $script:UI = @{
-        Tema = (New-Tema); Ajustes = (Get-AjustesPulso); Discos = @(); Historial = @(); Cambios = @{}; ErroresLectura = @(); UltimoError = ''
+        EsAdmin = (Test-Admin); Tema = (New-Tema); Ajustes = (Get-AjustesPulso); Discos = @(); Historial = @(); Cambios = @{}; ErroresLectura = @(); UltimoError = ''
         Paginas = [ordered]@{}; Menu = @{}; Unidades = @(); VMedidas = @(); VTexto = 'Elige las opciones y pulsa Empezar. Se avisa antes de escribir.'; VProgreso = 0; HPuntos = @()
         Escaner = $null; SResultado = $null; SContexto = $null; SArchivos = @{}; Archivos = $null; Clon = $null; Crea = $null; KDiscos = @(); KTexto = ''; KProgreso = 0; Copia = $null; CUnidades = @(); SHuella = ''; PPlan = $null; SProgreso = 0; STexto = 'Lee el disco sin escribir nada y señala las zonas que fallan o tardan demasiado.'
         Motor = $null; Lectura = $null; Leido = $false; Cargando = $false; Cerrar = $false; EnLatido = $false; Proxima = $null; Estado = $null

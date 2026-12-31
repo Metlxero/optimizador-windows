@@ -93,8 +93,11 @@ function Prueba-Traduce { Write-Host 'Usa la opción 10 para volver.' }
     Empezar-Accion (& $accion 'Prueba-Lista' $true); [void](Esperar-Ventana)
     Comprobar 'En simulación no pregunta ni cambia' (-not $UI.Preguntando -and (& $creados) -eq '') (& $creados)
 
-    $UI.EsAdmin = $false; Cambiar-Modo
-    Comprobar 'Sin administrador no deja pasar a modo real' ($UI.Simular)
+    $lanzadas = @(); function Lanzar-Admin($Ruta, $Extra) { $script:lanzadas += $Ruta }
+    $UI.EsAdmin = $false; $script:lanzadas = @(); $ventanaRespuesta = 'No'; Cambiar-Modo
+    Comprobar 'Sin administrador no deja pasar a modo real' ($UI.Simular -and -not $script:lanzadas.Count)
+    $ventanaRespuesta = 'Yes'; Cambiar-Modo
+    Comprobar 'Sin administrador ofrece reabrirse con permiso' ($UI.Simular -and $script:lanzadas.Count -eq 1 -and $script:lanzadas[0] -like '*VentanaOptimizador.ps1' -and $ventanaPreguntas[-1] -match 'Windows te pedirá') "$($script:lanzadas)"
     $UI.EsAdmin = $true; $ventanaRespuesta = 'No'; Cambiar-Modo
     Comprobar 'Si dices No, sigue en simulación' ($UI.Simular)
     $ventanaRespuesta = 'Yes'; Cambiar-Modo

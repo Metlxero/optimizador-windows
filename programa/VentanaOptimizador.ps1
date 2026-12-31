@@ -457,7 +457,7 @@ function Latido-Optimizador {
 function Cambiar-Modo {
     if ($UI.Trabajo -or $UI.Preguntando) { return }
     if ($UI.Simular) {
-        if (-not $UI.EsAdmin) { [void](Preguntar 'Para aplicar cambios, cierra esta ventana y ábrela otra vez aceptando el permiso de administrador.' 'OK' 'Warning'); return }
+        if (-not (Pedir-Admin (Join-Path $VentanaCarpeta 'VentanaOptimizador.ps1'))) { return }
         $texto = "En modo real los cambios se aplican de verdad, siempre preguntando antes.`n`nHaz primero dos cosas, en la página Preparar:`n  1. Respaldar archivos`n  2. Punto de restauración`n`n¿Pasar a modo real?"
         if ((Preguntar $texto 'YesNo' 'Warning') -ne 'Yes') { return }
         $UI.Simular = $false
@@ -529,7 +529,7 @@ function New-VentanaOptimizador {
     $UI.Estado = New-Object Windows.Forms.Label
     $UI.Estado.Dock = 'Bottom'; $UI.Estado.Height = 26; $UI.Estado.Font = $tema.Pequena; $UI.Estado.ForeColor = $tema.Suave
     $UI.Estado.TextAlign = 'MiddleLeft'; $UI.Estado.AutoEllipsis = $true
-    $UI.Estado.Text = '  No toca Defender, el firewall, Windows Update ni los controladores.'
+    $UI.Estado.Text = $(if ($UI.EsAdmin) { '  Abierto como administrador.' } else { '  Abierto sin permiso de administrador: solo simulación.' }) + ' No toca Defender, el firewall, Windows Update ni los controladores.'
 
     $UI.Actividad = New-Actividad
     $hueco = New-Object Windows.Forms.Panel      # mismo margen que las tarjetas de arriba
