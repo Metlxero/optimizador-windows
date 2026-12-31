@@ -2093,7 +2093,7 @@ function New-PaginaParticiones {
 
     $c = New-Tarjeta 'Tamaños exactos' $null
     $c.Padding = New-Object Windows.Forms.Padding -ArgumentList 12, 42, 12, 10
-    $UI.TablaPart = New-Tabla @(@('Partición', 95, $false), @('Contenido', 95, $false), @('En Windows', 78, $true), @('Fabricante', 75, $true), @('MB en Windows', 75, $true), @('Bytes exactos', 105, $true))
+    $UI.TablaPart = New-Tabla @(@('Partición', 85, $false), @('Contenido', 80, $false), @('En Windows', 78, $true), @('Fabricante', 75, $true), @('MB en Windows', 105, $true), @('Bytes exactos', 105, $true))
     $UI.TablaPart.AccessibleName = 'Particiones del disco'
     $c.Controls.Add($UI.TablaPart)
     $r.Controls.Add($c, 0, 1)
@@ -3048,6 +3048,10 @@ function Latido {
 }
 
 function Poner-Icono($Ventana) {
+    try {   # sin nombre propio, la barra de tareas mostraría el icono de PowerShell
+        if (-not ('PulsoBarra.Nombre' -as [type])) { Add-Type -Namespace PulsoBarra -Name Nombre -MemberDefinition '[DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern int SetCurrentProcessExplicitAppUserModelID(string id);' }
+        [void][PulsoBarra.Nombre]::SetCurrentProcessExplicitAppUserModelID('Metlxero.Optimizador')
+    } catch { }
     try { $Ventana.Icon = New-Object Drawing.Icon -ArgumentList (Join-Path (Split-Path $PulsoRuta) 'icono.ico') } catch { }   # solo es un adorno
 }
 
